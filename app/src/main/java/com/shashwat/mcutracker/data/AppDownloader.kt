@@ -210,6 +210,45 @@ object AppDownloader {
             _tasks.value = restored
             saveTasksLocked(restored)
             initialized = true
+            // Auto-repair any already-downloaded .bin movie files (e.g. from v1.3.0) so they have proper video MIME & extension
+            scope.launch { repairMislabeledCompletedVideos() }
+        }
+    }
+
+    private fun repairMislabeledCompletedVideos() {
+        val candidates = _tasks.value.filter {
+            it.isCompleted && !it.isAppUpdate &&
+                (it.fileName.endsWith(".bin", ignoreCase = true) ||
+                    it.mimeType.isBlank() ||
+                    it.mimeType == "application/octet-stream")
+        }
+        if (candidates.isEmpty()) return
+        for (task in candidates) {
+            val file = File(task.savePath)
+            if (!file.exists()) continue
+            val sniffed = VideoPlaybackHelper.sniffContainer(file) ?: continue
+            val (ext, videoMime) = sniffed
+            val newName = if (task.fileName.endsWith(".bin", ignoreCase = true)) {
+                val base = task.fileName.dropLast(4).trimEnd('.', ' ')
+                makeUniqueFileName(file.parentFile ?: continue, "$base.$ext")
+            } else {
+                task.fileName
+            }
+            val newFile = File(file.parentFile, newName)
+            val finalFile = if (newFile.absolutePath != file.absolutePath && file.renameTo(newFile)) newFile else file
+            val newTitle = if (task.title.endsWith(".bin", ignoreCase = true)) {
+                task.title.dropLast(4).trimEnd('.', ' ') + ".$ext"
+            } else {
+                task.title
+            }
+            updateTask(task.id, persist = true) {
+                it.copy(
+                    fileName = finalFile.name,
+                    title = newTitle,
+                    savePath = finalFile.absolutePath,
+                    mimeType = videoMime
+                )
+            }
         }
     }
 
@@ -336,8 +375,15 @@ object AppDownloader {
         if (!file.exists()) return false
         return runCatching {
             val uri = getFileUri(context, file)
+            val effectiveMime = if (!task.isAppUpdate &&
+                VideoPlaybackHelper.isPlayableDownload(task.fileName, task.mimeType, task.savePath, file.length())
+            ) {
+                VideoPlaybackHelper.resolveVideoMimeType(task.fileName, task.mimeType, task.savePath)
+            } else {
+                task.mimeType.ifBlank { "*/*" }
+            }
             val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, task.mimeType.ifBlank { "*/*" })
+                setDataAndType(uri, effectiveMime)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
@@ -463,7 +509,7 @@ object AppDownloader {
         val latest = getTask(taskId) ?: return
         if (latest.status != AppDownloadStatus.DOWNLOADING) return
 
-        val finalFile = File(latest.savePath)
+        var finalFile = File(latest.savePath)
         if (finalFile.exists()) finalFile.delete()
         val renamed = activeTemp.renameTo(finalFile)
         if (!renamed) {
@@ -471,9 +517,41 @@ object AppDownloader {
             activeTemp.delete()
         }
 
+        // If host mislabeled the file as .bin / octet-stream, auto-rename to real video container (.mkv / .mp4 / .avi)
+        var finalName = latest.fileName
+        var finalTitle = latest.title
+        var finalMime = latest.mimeType
+        if (!latest.isAppUpdate &&
+            (finalName.endsWith(".bin", ignoreCase = true) ||
+                finalMime.isBlank() ||
+                finalMime == "application/octet-stream")
+        ) {
+            val sniffed = VideoPlaybackHelper.sniffContainer(finalFile)
+            if (sniffed != null) {
+                val (ext, videoMime) = sniffed
+                finalMime = videoMime
+                if (finalName.endsWith(".bin", ignoreCase = true)) {
+                    val base = finalName.dropLast(4).trimEnd('.', ' ')
+                    val candidateName = makeUniqueFileName(finalFile.parentFile ?: finalFile, "$base.$ext")
+                    val targetRenamed = File(finalFile.parentFile, candidateName)
+                    if (finalFile.renameTo(targetRenamed)) {
+                        finalFile = targetRenamed
+                        finalName = candidateName
+                        if (finalTitle.endsWith(".bin", ignoreCase = true)) {
+                            finalTitle = finalTitle.dropLast(4).trimEnd('.', ' ') + ".$ext"
+                        }
+                    }
+                }
+            }
+        }
+
         val finalSize = finalFile.length()
         updateTask(taskId) {
             it.copy(
+                fileName = finalName,
+                title = finalTitle,
+                savePath = finalFile.absolutePath,
+                mimeType = finalMime,
                 status = AppDownloadStatus.COMPLETED,
                 downloadedBytes = finalSize,
                 totalBytes = if (it.totalBytes > 0L) it.totalBytes else finalSize,
@@ -490,7 +568,11 @@ object AppDownloader {
                 context = appContext,
                 title = completed.title,
                 fileUri = fileUri,
-                mimeType = completed.mimeType,
+                mimeType = if (VideoPlaybackHelper.isPlayableDownload(completed.fileName, completed.mimeType, completed.savePath, finalSize)) {
+                    VideoPlaybackHelper.resolveVideoMimeType(completed.fileName, completed.mimeType, completed.savePath)
+                } else {
+                    completed.mimeType
+                },
                 notificationId = notifId
             )
         }
@@ -736,9 +818,8 @@ object AppDownloader {
                 val finalUrl = resp.request.url.toString()
                 val disposition = resp.header("Content-Disposition")
                 val cType = resp.header("Content-Type")?.substringBefore(";")?.trim()
-                val guessed = disposition?.let {
-                    URLUtil.guessFileName(finalUrl, it, cType)
-                }
+                val guessed = parseContentDispositionFileName(disposition)
+                    ?: disposition?.let { URLUtil.guessFileName(finalUrl, it, cType) }
                 when (resp.code) {
                     206 -> {
                         val contentRange = resp.header("Content-Range").orEmpty()
@@ -860,6 +941,26 @@ object AppDownloader {
             val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit().putString(KEY_TASKS, json.encodeToString(list.take(100))).apply()
         }
+    }
+
+    private fun parseContentDispositionFileName(disposition: String?): String? {
+        if (disposition.isNullOrBlank()) return null
+        // 1. Prefer RFC 5987 filename*=UTF-8''...
+        val extMatch = Regex("""filename\*\s*=\s*(?:UTF-8''|utf-8''|[^']*''\s*)?([^;\r\n]+)""", RegexOption.IGNORE_CASE)
+            .find(disposition)
+        if (extMatch != null) {
+            val raw = extMatch.groupValues[1].trim().trim('"', '\'')
+            val decoded = runCatching { java.net.URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+            if (decoded.isNotBlank()) return decoded
+        }
+        // 2. Fallback to filename="..." or filename=...
+        val stdMatch = Regex("""filename\s*=\s*(?:"([^"]+)"|([^;\r\n]+))""", RegexOption.IGNORE_CASE)
+            .find(disposition)
+        if (stdMatch != null) {
+            val raw = (stdMatch.groupValues[1].ifBlank { stdMatch.groupValues[2] }).trim().trim('"', '\'')
+            if (raw.isNotBlank()) return raw
+        }
+        return null
     }
 
     private fun loadTasks(): List<AppDownloadTask> {

@@ -268,7 +268,18 @@ fun DownloadsScreen(
                         )
                     }
                     items(finishedAppTasks, key = { "app_${it.id}" }) { task ->
-                        val isVideo = !task.isAppUpdate && VideoPlaybackHelper.isVideoFile(task.fileName, task.mimeType)
+                        val file = remember(task.savePath) { File(task.savePath) }
+                        val actualSize = remember(task.savePath, task.downloadedBytes) {
+                            if (file.exists()) file.length() else task.downloadedBytes
+                        }
+                        val isVideo = remember(task.fileName, task.mimeType, task.savePath, actualSize, task.isAppUpdate) {
+                            !task.isAppUpdate && VideoPlaybackHelper.isPlayableDownload(
+                                fileName = task.fileName,
+                                mimeType = task.mimeType,
+                                localFilePath = task.savePath,
+                                sizeBytes = actualSize
+                            )
+                        }
                         AppDownloadCard(
                             task = task,
                             metric = null,
@@ -280,17 +291,18 @@ fun DownloadsScreen(
                             },
                             onOpen = {
                                 if (task.isAppUpdate) {
-                                    when (UpdateChecker.installApk(context, File(task.savePath))) {
+                                    when (UpdateChecker.installApk(context, file)) {
                                         InstallResult.STARTED -> onToast("Opening installer…")
                                         InstallResult.NEEDS_PERMISSION -> onToast("Allow 'Install unknown apps', then tap Install APK again.")
                                         InstallResult.FAILED -> onToast("APK file not found.")
                                     }
-                                } else if (isVideo && File(task.savePath).exists()) {
+                                } else if (isVideo && file.exists()) {
+                                    val resolvedMime = VideoPlaybackHelper.resolveVideoMimeType(task.fileName, task.mimeType, task.savePath)
                                     onPlayVideo(
                                         VideoPlayerTarget(
                                             title = task.title,
-                                            uriString = Uri.fromFile(File(task.savePath)).toString(),
-                                            mimeType = task.mimeType,
+                                            uriString = Uri.fromFile(file).toString(),
+                                            mimeType = resolvedMime,
                                             localFilePath = task.savePath
                                         )
                                     )
@@ -324,7 +336,13 @@ fun DownloadsScreen(
                         )
                     }
                     items(legacyDownloads, key = { "dm_${it.id}" }) { entry ->
-                        val isVideo = VideoPlaybackHelper.isVideoFile(entry.title, entry.mimeType)
+                        val isVideo = remember(entry.title, entry.mimeType, entry.bytesTotal) {
+                            VideoPlaybackHelper.isPlayableDownload(
+                                fileName = entry.title,
+                                mimeType = entry.mimeType,
+                                sizeBytes = maxOf(entry.bytesTotal, entry.bytesDownloaded)
+                            )
+                        }
                         LegacyDownloadCard(
                             entry = entry,
                             isVideo = isVideo,
@@ -334,7 +352,7 @@ fun DownloadsScreen(
                                         VideoPlayerTarget(
                                             title = entry.title,
                                             uriString = entry.localUri,
-                                            mimeType = entry.mimeType.ifBlank { "video/*" }
+                                            mimeType = VideoPlaybackHelper.resolveVideoMimeType(entry.title, entry.mimeType)
                                         )
                                     )
                                 } else {
@@ -564,7 +582,7 @@ private fun AppDownloadCard(
                             Icon(Icons.Outlined.PlayArrow, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                "Play in App (${task.sizeText})",
+                                "Play in App (${com.shashwat.mcutracker.data.formatBytes(task.downloadedBytes.coerceAtLeast(0L))})",
                                 fontFamily = OrbitronFontFamily,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Black,
