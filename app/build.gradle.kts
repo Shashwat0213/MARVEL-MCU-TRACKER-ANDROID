@@ -28,6 +28,18 @@ android {
         }
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val ciKeystore = rootProject.file("ci-debug.keystore")
+            if (ciKeystore.exists()) {
+                storeFile = ciKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
