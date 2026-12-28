@@ -1,0 +1,65 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build Debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x ./gradlew
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Rename APK
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk marvel-mcu-tracker-debug.apk
+          ls -lh marvel-mcu-tracker-debug.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: marvel-mcu-tracker-debug-apk
+          path: marvel-mcu-tracker-debug.apk
+          retention-days: 30
+
+      - name: Publish direct APK download on Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Marvel MCU Tracker $TAG" --notes "Automated Android APK build from commit ${GITHUB_SHA::7}."
+            gh release upload "$TAG" marvel-mcu-tracker-debug.apk --clobber
+          else
+            TAG="debug-latest"
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" marvel-mcu-tracker-debug.apk --clobber
+              gh release edit "$TAG" --notes "Latest debug APK built automatically from \`main\` (${GITHUB_SHA::7}). Download and install directly on Android."
+            else
+              gh release create "$TAG" marvel-mcu-tracker-debug.apk \
+                --title "Latest Debug APK" \
+                --prerelease \
+                --notes "Latest debug APK built automatically from \`main\` (${GITHUB_SHA::7}). Download and install directly on Android."
+            fi
+          fi
