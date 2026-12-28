@@ -1,8 +1,19 @@
 package com.shashwat.mcutracker.ui.state
 
 import android.app.Application
+import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.UserProfileChangeRequest
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.SetOptions
+import com.google.firebase.messaging.FirebaseMessaging
 import com.shashwat.mcutracker.McuTrackerApp
 import com.shashwat.mcutracker.data.AdminTab
 import com.shashwat.mcutracker.data.AppConfig
@@ -12,17 +23,21 @@ import com.shashwat.mcutracker.data.FeedbackEmailClient
 import com.shashwat.mcutracker.data.FeedbackItem
 import com.shashwat.mcutracker.data.FirebaseAuthClient
 import com.shashwat.mcutracker.data.FirestoreClient
+import com.shashwat.mcutracker.data.GoogleSignInHelper
 import com.shashwat.mcutracker.data.HeroThemeKey
 import com.shashwat.mcutracker.data.LocalStore
 import com.shashwat.mcutracker.data.MainTab
 import com.shashwat.mcutracker.data.Movie
 import com.shashwat.mcutracker.data.MovieFilter
 import com.shashwat.mcutracker.data.MovieSort
+import com.shashwat.mcutracker.data.NotificationHelper
 import com.shashwat.mcutracker.data.ReleaseTimer
+import com.shashwat.mcutracker.data.SoundFx
 import com.shashwat.mcutracker.data.TmdbBackendClient
 import com.shashwat.mcutracker.data.TmdbDetails
 import com.shashwat.mcutracker.data.TmdbSearchItem
 import com.shashwat.mcutracker.data.TrackerState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -35,8 +50,11 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import java.time.Instant
 
+@Immutable
 data class AdminDashboardStats(
     val userCount: Int = 0,
     val movieCount: Int = 0,
@@ -45,6 +63,13 @@ data class AdminDashboardStats(
     val topMovies: List<Pair<String, Int>> = emptyList()
 )
 
+@Immutable
+data class BrowserTarget(
+    val title: String,
+    val url: String
+)
+
+@Immutable
 data class MainUiState(
     val isBooting: Boolean = true,
     val showAuthScreen: Boolean = false,
@@ -55,6 +80,9 @@ data class MainUiState(
     val authError: String = "",
     val heroTheme: HeroThemeKey = HeroThemeKey.STARK,
     val lightMode: Boolean = false,
+    val soundEnabled: Boolean = true,
+    val notificationsEnabled: Boolean = true,
+    val isOffline: Boolean = false,
     val currentTab: MainTab = MainTab.HOME,
     val movies: List<Movie> = emptyList(),
     val isLoadingMovies: Boolean = false,
@@ -67,6 +95,9 @@ data class MainUiState(
     val filter: MovieFilter = MovieFilter.ALL,
     val sort: MovieSort = MovieSort.STORY_ORDER,
     val selectedMovie: Movie? = null,
+    val showSettings: Boolean = false,
+    val showFeedback: Boolean = false,
+    val browserTarget: BrowserTarget? = null,
     val showAdmin: Boolean = false,
     val adminTab: AdminTab = AdminTab.DASHBOARD,
     val adminBusy: Boolean = false,
@@ -194,14 +225,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val firestore = FirestoreClient(app.httpClient)
     private val tmdbClient = TmdbBackendClient(app.tmdbHttpClient)
     private val emailClient = FeedbackEmailClient(app.httpClient)
+    private val fbAuth: FirebaseAuth by lazy { FirebaseAuth.getInstance() }
+    private val fbDb: FirebaseFirestore by lazy { FirebaseFirestore.getInstance() }
 
     private val _state = MutableStateFlow(
         MainUiState(
             heroTheme = store.heroTheme,
             lightMode = store.lightMode,
-            guestName = store.guestName,
-            movies = store.loadMoviesCache(),
-            tracker = store.loadTracker()
+            soundEnabled = store.soundEnabled,
+            notificationsEnabled = store.notificationsEnabled,
+            guestName = store.guestName
         )
     )
     val state: StateFlow<MainUiState> = _state.asStateFlow()
@@ -210,12 +243,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val toasts = _toasts.asSharedFlow()
 
     private var cloudSaveJob: Job? = null
+    private var moviesListener: ListenerRegistration? = null
+    private var timersListener: ListenerRegistration? = null
+    private var trackerListener: ListenerRegistration? = null
     private var tmdbSeq = 0
+    private var cloudReadyUid: String? = null
+    private var initialMoviesSnapshotHandled = false
+    private var initialTimersSnapshotHandled = false
+    private var lastActiveTimerId: String? = null
 
     init {
-        val (cachedTimers, cachedHideDefault) = store.loadTimersCache()
-        _state.update { it.copy(timers = cachedTimers, hideDefaultTimer = cachedHideDefault) }
+        SoundFx.enabled = store.soundEnabled
         bootstrap()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        moviesListener?.remove()
+        timersListener?.remove()
+        trackerListener?.remove()
+    }
+
+    fun showToast(message: String) {
+        _toasts.tryEmit(message)
     }
 
     private fun toast(message: String) {
@@ -224,25 +274,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun bootstrap() {
         viewModelScope.launch {
-            val savedSession = store.loadSession()
-            val catalogDeferred = async { refreshCatalog(silent = true) }
-            val timersDeferred = async { refreshTimers(silent = true) }
+            val (cachedMovies, cachedTracker, cachedTimersPair) = withContext(Dispatchers.IO) {
+                Triple(store.loadMoviesCache(), store.loadTracker(), store.loadTimersCache())
+            }
+            val savedSession = withContext(Dispatchers.IO) { store.loadSession() }
+            _state.update {
+                it.copy(
+                    movies = cachedMovies,
+                    tracker = cachedTracker,
+                    timers = cachedTimersPair.first,
+                    hideDefaultTimer = cachedTimersPair.second
+                )
+            }
 
-            if (savedSession != null && savedSession.uid.isNotBlank()) {
+            // Start real-time Firestore listeners for movies & timers (offline cached + live updates)
+            attachCatalogListeners()
+
+            // Prefer live FirebaseAuth currentUser (works for both Google & Email/Password)
+            val fbUser = runCatching { fbAuth.currentUser }.getOrNull()
+            if (fbUser != null) {
+                val full = buildSessionFromFirebaseUser(fbUser)
+                finishSignedInSession(full, showWelcomeToast = false)
+            } else if (savedSession != null && savedSession.uid.isNotBlank()) {
                 val refreshed = runCatching { authClient.refreshSession(savedSession) }.getOrNull()
                 if (refreshed != null) {
                     val enriched = hydrateSession(refreshed)
-                    store.saveSession(enriched)
-                    store.hasVisited = true
-                    _state.update {
-                        it.copy(
-                            session = enriched,
-                            isGuest = false,
-                            showAuthScreen = false,
-                            syncStatus = "Loading cloud…"
-                        )
-                    }
-                    loadCloudTracker(enriched)
+                    finishSignedInSession(enriched, showWelcomeToast = false)
                 } else {
                     store.saveSession(null)
                     _state.update { it.copy(session = null, isGuest = false, showAuthScreen = true) }
@@ -259,14 +316,88 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update { it.copy(showAuthScreen = true) }
             }
 
-            catalogDeferred.await()
-            timersDeferred.await()
+            // Also kick initial REST catalog refresh if Firebase SDK wasn't yet synced
+            if (cachedMovies.isEmpty()) {
+                refreshCatalog(silent = true)
+            }
             _state.update { it.copy(isBooting = false) }
+        }
+    }
+
+    private suspend fun buildSessionFromFirebaseUser(user: FirebaseUser): AuthSession {
+        val tokenResult = runCatching { user.getIdToken(false).await() }.getOrNull()
+        val idToken = tokenResult?.token.orEmpty()
+        val expiresAt = (tokenResult?.expirationTimestamp ?: (System.currentTimeMillis() / 1000L + 3600L)) * 1000L - 120_000L
+        val profile = runCatching {
+            val snap = fbDb.collection("users").document(user.uid).get().await()
+            if (snap.exists()) snap.data else null
+        }.getOrNull()
+        val isOwnerEmail = user.email.equals(AppConfig.ADMIN_EMAIL, ignoreCase = true)
+        val role = when {
+            profile?.get("role") == "admin" -> "admin"
+            isOwnerEmail -> "admin"
+            else -> "user"
+        }
+        val display = user.displayName?.takeIf { it.isNotBlank() }
+            ?: (profile?.get("displayName") as? String).orEmpty()
+        val photo = user.photoUrl?.toString()?.takeIf { it.isNotBlank() }
+            ?: (profile?.get("photoURL") as? String).orEmpty()
+
+        return AuthSession(
+            uid = user.uid,
+            email = user.email.orEmpty(),
+            displayName = display,
+            photoUrl = photo,
+            idToken = idToken,
+            expiresAtMillis = expiresAt,
+            role = role
+        )
+    }
+
+    private suspend fun ensureUserProfileInFirestore(session: AuthSession) {
+        runCatching {
+            val ref = fbDb.collection("users").document(session.uid)
+            val snap = ref.get().await()
+            val isOwnerEmail = session.email.equals(AppConfig.ADMIN_EMAIL, ignoreCase = true)
+            if (!snap.exists()) {
+                ref.set(
+                    mapOf(
+                        "uid" to session.uid,
+                        "email" to session.email,
+                        "displayName" to session.shownName,
+                        "photoURL" to session.photoUrl,
+                        "role" to if (isOwnerEmail) "admin" else "user",
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                ref.set(
+                    mapOf(
+                        "email" to session.email.ifEmpty { snap.getString("email").orEmpty() },
+                        "displayName" to session.displayName.ifEmpty { snap.getString("displayName").orEmpty() },
+                        "photoURL" to session.photoUrl.ifEmpty { snap.getString("photoURL").orEmpty() },
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                ).await()
+            }
         }
     }
 
     private suspend fun ensureValidSession(): AuthSession {
         val current = _state.value.session ?: throw IllegalStateException("Please sign in first.")
+        val fbUser = runCatching { fbAuth.currentUser }.getOrNull()
+        if (fbUser != null) {
+            val tokenRes = fbUser.getIdToken(System.currentTimeMillis() >= current.expiresAtMillis).await()
+            val fresh = current.copy(
+                idToken = tokenRes.token.orEmpty(),
+                expiresAtMillis = tokenRes.expirationTimestamp * 1000L - 120_000L
+            )
+            store.saveSession(fresh)
+            _state.update { it.copy(session = fresh) }
+            return fresh
+        }
         return if (System.currentTimeMillis() >= current.expiresAtMillis) {
             val refreshed = authClient.refreshSession(current).copy(role = current.role)
             store.saveSession(refreshed)
@@ -300,7 +431,257 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    private suspend fun finishSignedInSession(full: AuthSession, showWelcomeToast: Boolean) {
+        ensureUserProfileInFirestore(full)
+        store.saveSession(full)
+        store.hasVisited = true
+        _state.update {
+            it.copy(
+                session = full,
+                isGuest = false,
+                showAuthScreen = false,
+                authBusy = false,
+                syncStatus = "Loading cloud…"
+            )
+        }
+        attachTrackerListener(full.uid)
+        if (showWelcomeToast) {
+            SoundFx.success()
+            toast("✓ Signed in as ${full.shownName}")
+        }
+    }
+
+    /* ═══════════ REAL-TIME FIRESTORE LISTENERS ═══════════ */
+    private fun attachCatalogListeners() {
+        runCatching {
+            moviesListener?.remove()
+            moviesListener = fbDb.collection("movies")
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null || snapshot == null) return@addSnapshotListener
+                    val parsed = snapshot.documents.mapNotNull { doc ->
+                        val data = doc.data ?: return@mapNotNull null
+                        val status = (data["status"] as? String).orEmpty()
+                        if (status.isNotBlank() && status != "published") return@mapNotNull null
+                        docToMovie(doc.id, data)
+                    }
+                    viewModelScope.launch(Dispatchers.IO) {
+                        val knownIds = store.loadKnownMovieIds()
+                        val currentIds = parsed.map { it.id }.toSet()
+                        if (knownIds != null && initialMoviesSnapshotHandled) {
+                            val newlyAdded = parsed.filter { it.id !in knownIds }
+                            if (newlyAdded.isNotEmpty()) {
+                                val first = newlyAdded.first()
+                                val title = if (newlyAdded.size == 1) "🎬 New MCU Release Added!" else "🎬 ${newlyAdded.size} New Titles Added!"
+                                val body = if (newlyAdded.size == 1) {
+                                    "${first.title} is now live in MCU Tracker."
+                                } else {
+                                    "${first.title} and ${newlyAdded.size - 1} more are now live!"
+                                }
+                                NotificationHelper.showUpdateNotification(app, title, body, id = 1101)
+                            }
+                        }
+                        store.saveKnownMovieIds(currentIds)
+                        store.saveMoviesCache(parsed)
+                        initialMoviesSnapshotHandled = true
+                    }
+                    _state.update { it.copy(movies = parsed, isLoadingMovies = false, moviesError = null) }
+                }
+
+            timersListener?.remove()
+            timersListener = fbDb.collection("timers")
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null || snapshot == null) return@addSnapshotListener
+                    var hideDefault = false
+                    val timers = mutableListOf<ReleaseTimer>()
+                    snapshot.documents.forEach { doc ->
+                        val data = doc.data ?: return@forEach
+                        val isConfig = data["isConfig"] as? Boolean ?: false
+                        if (doc.id == AppConfig.TIMER_CONFIG_ID || isConfig) {
+                            hideDefault = data["hideDefault"] as? Boolean ?: false
+                        } else {
+                            timers.add(
+                                ReleaseTimer(
+                                    id = doc.id,
+                                    title = (data["title"] as? String).orEmpty(),
+                                    targetDate = (data["targetDate"] as? String).orEmpty(),
+                                    poster = (data["poster"] as? String).orEmpty(),
+                                    subtitle = (data["subtitle"] as? String).orEmpty()
+                                )
+                            )
+                        }
+                    }
+                    viewModelScope.launch(Dispatchers.IO) {
+                        store.saveTimersCache(timers, hideDefault)
+                    }
+                    val prevTimerId = lastActiveTimerId
+                    _state.update { it.copy(timers = timers, hideDefaultTimer = hideDefault) }
+                    val newTimer = _state.value.activeCountdownTimer
+                    if (initialTimersSnapshotHandled && newTimer != null && newTimer.id != prevTimerId) {
+                        NotificationHelper.showUpdateNotification(
+                            app,
+                            "⏱️ Countdown Updated!",
+                            "Now counting down to ${newTimer.title}.",
+                            id = 1102
+                        )
+                    }
+                    lastActiveTimerId = newTimer?.id
+                    initialTimersSnapshotHandled = true
+                }
+        }
+    }
+
+    private fun attachTrackerListener(uid: String) {
+        trackerListener?.remove()
+        cloudReadyUid = null
+        runCatching {
+            val ref = fbDb.collection("users").document(uid).collection("private").document("tracker")
+            trackerListener = ref.addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    _state.update { it.copy(syncStatus = if (it.isOffline) "Offline (queued)" else "Sync error") }
+                    return@addSnapshotListener
+                }
+                val isFromCache = snapshot?.metadata?.isFromCache == true
+                val hasPending = snapshot?.metadata?.hasPendingWrites() == true
+                val owner = store.localOwnerUid
+                val local = _state.value.tracker
+                val localIsGuest = owner.isEmpty()
+
+                val cloudTracker = if (snapshot != null && snapshot.exists()) {
+                    TrackerState(
+                        watched = parseBoolMap(snapshot.get("watched")),
+                        favorites = parseBoolMap(snapshot.get("favorites")),
+                        dropped = parseBoolMap(snapshot.get("dropped"))
+                    )
+                } else {
+                    null
+                }
+
+                if (cloudReadyUid != uid) {
+                    // First load for this account: merge guest local progress safely without wiping cloud data
+                    val merged = when {
+                        cloudTracker == null -> local
+                        localIsGuest && !local.isEmpty -> {
+                            val w = cloudTracker.watched + local.watched
+                            val f = cloudTracker.favorites + local.favorites
+                            val d = (cloudTracker.dropped + local.dropped).filterKeys { w[it] != true }
+                            TrackerState(w, f, d)
+                        }
+                        else -> cloudTracker
+                    }
+                    store.localOwnerUid = uid
+                    cloudReadyUid = uid
+                    viewModelScope.launch(Dispatchers.IO) { store.saveTracker(merged) }
+                    _state.update {
+                        it.copy(
+                            tracker = merged,
+                            syncStatus = if (hasPending) "Syncing…" else if (isFromCache) "Offline (cached)" else "Synced"
+                        )
+                    }
+                    if (cloudTracker == null || (localIsGuest && !local.isEmpty)) {
+                        writeTrackerToFirestore(uid, merged)
+                    }
+                } else if (cloudTracker != null && !hasPending) {
+                    // Live two-way update pushed from website or another device!
+                    viewModelScope.launch(Dispatchers.IO) { store.saveTracker(cloudTracker) }
+                    _state.update {
+                        it.copy(
+                            tracker = cloudTracker,
+                            syncStatus = if (isFromCache) "Offline (cached)" else "Synced"
+                        )
+                    }
+                } else {
+                    _state.update {
+                        it.copy(
+                            syncStatus = if (hasPending) "Syncing…" else if (isFromCache) "Offline (cached)" else "Synced"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun writeTrackerToFirestore(uid: String, state: TrackerState) {
+        val data = mapOf(
+            "watched" to state.watched.filterValues { it },
+            "favorites" to state.favorites.filterValues { it },
+            "dropped" to state.dropped.filterValues { it },
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        runCatching {
+            fbDb.collection("users").document(uid).collection("private").document("tracker")
+                .set(data)
+                .addOnSuccessListener {
+                    _state.update { it.copy(syncStatus = "Synced") }
+                }
+                .addOnFailureListener {
+                    _state.update { it.copy(syncStatus = if (it.isOffline) "Offline (queued)" else "Save failed") }
+                }
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun parseBoolMap(raw: Any?): Map<String, Boolean> {
+        val m = raw as? Map<*, *> ?: return emptyMap()
+        return m.entries.mapNotNull { (k, v) ->
+            val key = k as? String ?: return@mapNotNull null
+            if (v == true) key to true else null
+        }.toMap()
+    }
+
+    private fun docToMovie(id: String, data: Map<String, Any>): Movie {
+        fun asText(v: Any?): String = when (v) {
+            is List<*> -> v.mapNotNull { it?.toString()?.trim() }.filter { it.isNotEmpty() }.joinToString(", ")
+            null -> ""
+            else -> v.toString().trim()
+        }
+        fun asInt(v: Any?): Int? = when (v) {
+            is Number -> v.toInt()
+            is String -> v.trim().toIntOrNull()
+            else -> null
+        }
+        fun asDouble(v: Any?): Double = when (v) {
+            is Number -> v.toDouble()
+            is String -> v.trim().toDoubleOrNull() ?: 0.0
+            else -> 0.0
+        }
+        return Movie(
+            id = id,
+            title = asText(data["title"]).ifBlank { id },
+            type = asText(data["type"]).ifBlank { "movie" },
+            year = asInt(data["year"]),
+            releaseDate = asText(data["releaseDate"]),
+            rating = asDouble(data["rating"]),
+            runtime = asInt(data["runtime"]),
+            phase = asText(data["phase"]).ifBlank { "MCU" },
+            importance = asText(data["importance"]).ifBlank { "Important" },
+            timelineSlot = asInt(data["timelineSlot"]) ?: 999,
+            poster = asText(data["poster"]),
+            backdrop = asText(data["backdrop"]),
+            trailer = asText(data["trailer"]),
+            downloadUrl = asText(data["downloadUrl"]),
+            watchUrl = asText(data["watchUrl"]),
+            description = asText(data["description"]),
+            cast = asText(data["cast"]),
+            genres = asText(data["genres"]),
+            status = asText(data["status"]).ifBlank { "published" }
+        )
+    }
+
     /* ═══════════ AUTH ═══════════ */
+    fun signInWithGoogle(context: Context) {
+        viewModelScope.launch {
+            _state.update { it.copy(authBusy = true, authError = "") }
+            runCatching {
+                val user = GoogleSignInHelper.signInWithGoogle(context)
+                val full = buildSessionFromFirebaseUser(user)
+                finishSignedInSession(full, showWelcomeToast = true)
+            }.onFailure { err ->
+                SoundFx.error()
+                _state.update { it.copy(authBusy = false, authError = err.message ?: "Google sign-in failed.") }
+            }
+        }
+    }
+
     fun signIn(email: String, password: String) {
         if (email.isBlank() || password.isBlank()) {
             _state.update { it.copy(authError = "Please enter email and password.") }
@@ -309,24 +690,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _state.update { it.copy(authBusy = true, authError = "") }
             runCatching {
-                val base = authClient.signIn(email, password)
-                val full = hydrateSession(base)
-                runCatching { firestore.upsertUserProfile(full) }
-                store.saveSession(full)
-                store.hasVisited = true
-                _state.update {
-                    it.copy(
-                        session = full,
-                        isGuest = false,
-                        showAuthScreen = false,
-                        authBusy = false,
-                        syncStatus = "Loading cloud…"
-                    )
-                }
-                loadCloudTracker(full)
-                toast("✓ Signed in as ${full.shownName}")
+                val res = fbAuth.signInWithEmailAndPassword(email.trim(), password).await()
+                val user = res.user ?: throw IllegalStateException("Sign-in failed.")
+                val full = buildSessionFromFirebaseUser(user)
+                finishSignedInSession(full, showWelcomeToast = true)
             }.onFailure { err ->
-                _state.update { it.copy(authBusy = false, authError = err.message ?: "Sign-in failed.") }
+                SoundFx.error()
+                _state.update { it.copy(authBusy = false, authError = friendlyAuthError(err)) }
             }
         }
     }
@@ -339,25 +709,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _state.update { it.copy(authBusy = true, authError = "") }
             runCatching {
-                val base = authClient.signUp(name, email, password)
-                val full = hydrateSession(base).copy(displayName = name.trim())
-                runCatching { firestore.upsertUserProfile(full) }
-                store.saveSession(full)
-                store.hasVisited = true
-                _state.update {
-                    it.copy(
-                        session = full,
-                        isGuest = false,
-                        showAuthScreen = false,
-                        authBusy = false,
-                        syncStatus = "Syncing…"
-                    )
+                val res = fbAuth.createUserWithEmailAndPassword(email.trim(), password).await()
+                val user = res.user ?: throw IllegalStateException("Sign-up failed.")
+                runCatching {
+                    user.updateProfile(
+                        UserProfileChangeRequest.Builder().setDisplayName(name.trim()).build()
+                    ).await()
                 }
-                loadCloudTracker(full)
+                val full = buildSessionFromFirebaseUser(user).copy(displayName = name.trim())
+                finishSignedInSession(full, showWelcomeToast = false)
+                SoundFx.success()
                 toast("✓ Account created!")
             }.onFailure { err ->
-                _state.update { it.copy(authBusy = false, authError = err.message ?: "Sign-up failed.") }
+                SoundFx.error()
+                _state.update { it.copy(authBusy = false, authError = friendlyAuthError(err)) }
             }
+        }
+    }
+
+    private fun friendlyAuthError(err: Throwable): String {
+        val code = (err as? FirebaseAuthException)?.errorCode.orEmpty()
+        return when (code) {
+            "ERROR_INVALID_CREDENTIAL", "ERROR_WRONG_PASSWORD", "ERROR_USER_NOT_FOUND" ->
+                "Email or password is incorrect."
+            "ERROR_EMAIL_ALREADY_IN_USE" -> "That email is already registered."
+            "ERROR_WEAK_PASSWORD" -> "Password must be at least 6 characters."
+            "ERROR_INVALID_EMAIL" -> "Please enter a valid email address."
+            "ERROR_USER_DISABLED" -> "This account has been disabled."
+            else -> err.message ?: "Authentication failed."
         }
     }
 
@@ -369,11 +748,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _state.update { it.copy(authBusy = true, authError = "") }
             runCatching {
-                authClient.sendPasswordReset(email)
+                fbAuth.sendPasswordResetEmail(email.trim()).await()
                 _state.update { it.copy(authBusy = false) }
                 toast("✓ Password reset email sent. Check your inbox.")
             }.onFailure { err ->
-                _state.update { it.copy(authBusy = false, authError = err.message ?: "Could not send reset email.") }
+                _state.update { it.copy(authBusy = false, authError = friendlyAuthError(err)) }
             }
         }
     }
@@ -389,6 +768,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 syncStatus = "Guest (Local)"
             )
         }
+        SoundFx.click()
         toast("✓ Entered as Guest. Progress saves on this device.")
     }
 
@@ -399,6 +779,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun signOut() {
         viewModelScope.launch {
             flushCloudSave()
+            trackerListener?.remove()
+            trackerListener = null
+            cloudReadyUid = null
+            runCatching { fbAuth.signOut() }
             val wasAccount = _state.value.session != null
             store.saveSession(null)
             store.hasVisited = false
@@ -414,6 +798,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isGuest = false,
                     showAuthScreen = true,
                     showAdmin = false,
+                    showSettings = false,
                     selectedMovie = null,
                     currentTab = MainTab.HOME,
                     syncStatus = "Signed out"
@@ -427,17 +812,72 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(authError = "") }
     }
 
-    /* ═══════════ PROFILE / THEME ═══════════ */
+    /* ═══════════ PROFILE / THEME / SOUND / NOTIFICATIONS ═══════════ */
     fun setHeroTheme(key: HeroThemeKey) {
         store.heroTheme = key
         _state.update { it.copy(heroTheme = key) }
+        SoundFx.click()
     }
 
     fun toggleLightMode() {
         val next = !_state.value.lightMode
         store.lightMode = next
         _state.update { it.copy(lightMode = next) }
+        SoundFx.click()
     }
+
+    fun toggleSound() {
+        val next = !_state.value.soundEnabled
+        store.soundEnabled = next
+        SoundFx.enabled = next
+        _state.update { it.copy(soundEnabled = next) }
+        if (next) SoundFx.success()
+    }
+
+    fun toggleNotifications(enabled: Boolean) {
+        store.notificationsEnabled = enabled
+        _state.update { it.copy(notificationsEnabled = enabled) }
+        runCatching {
+            if (enabled) FirebaseMessaging.getInstance().subscribeToTopic(AppConfig.FCM_UPDATES_TOPIC)
+            else FirebaseMessaging.getInstance().unsubscribeFromTopic(AppConfig.FCM_UPDATES_TOPIC)
+        }
+        toast(if (enabled) "✓ Notifications enabled" else "Notifications muted")
+    }
+
+    fun setOffline(offline: Boolean) {
+        _state.update {
+            it.copy(
+                isOffline = offline,
+                syncStatus = if (offline && it.session != null) "Offline (queued)" else it.syncStatus
+            )
+        }
+    }
+
+    fun onNetworkReconnected() {
+        if (_state.value.session != null) {
+            pushTrackerNow()
+        }
+        refreshCatalog(silent = true)
+    }
+
+    fun onCacheCleared() {
+        SoundFx.success()
+        toast("✓ Cache cleared!")
+    }
+
+    fun openSettings() = _state.update { it.copy(showSettings = true) }
+    fun closeSettings() = _state.update { it.copy(showSettings = false) }
+    fun openFeedback() = _state.update { it.copy(showFeedback = true) }
+    fun closeFeedback() = _state.update { it.copy(showFeedback = false) }
+    fun openBrowser(title: String, url: String) {
+        val safe = AppConfig.safeUrl(url)
+        if (safe.isBlank()) {
+            toast("Invalid link.")
+            return
+        }
+        _state.update { it.copy(browserTarget = BrowserTarget(title = title, url = safe)) }
+    }
+    fun closeBrowser() = _state.update { it.copy(browserTarget = null) }
 
     fun setTab(tab: MainTab) {
         _state.update { it.copy(currentTab = tab) }
@@ -453,12 +893,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val session = _state.value.session
             if (session != null) {
                 runCatching {
-                    val valid = ensureValidSession()
-                    authClient.updateDisplayName(valid.idToken, name)
-                    val updated = valid.copy(displayName = name)
-                    firestore.upsertUserProfile(updated)
-                    store.saveSession(updated)
-                    _state.update { it.copy(session = updated) }
+                    val fbUser = fbAuth.currentUser
+                    if (fbUser != null) {
+                        fbUser.updateProfile(
+                            UserProfileChangeRequest.Builder().setDisplayName(name).build()
+                        ).await()
+                        val updated = session.copy(displayName = name)
+                        ensureUserProfileInFirestore(updated)
+                        store.saveSession(updated)
+                        _state.update { it.copy(session = updated) }
+                    } else {
+                        val valid = ensureValidSession()
+                        authClient.updateDisplayName(valid.idToken, name)
+                        val updated = valid.copy(displayName = name)
+                        firestore.upsertUserProfile(updated)
+                        store.saveSession(updated)
+                        _state.update { it.copy(session = updated) }
+                    }
+                    SoundFx.success()
                     toast("✓ Display name saved")
                 }.onFailure { err ->
                     toast(err.message ?: "Could not save name.")
@@ -466,6 +918,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 store.guestName = name
                 _state.update { it.copy(guestName = name) }
+                SoundFx.success()
                 toast("✓ Guest name saved")
             }
         }
@@ -477,7 +930,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(isLoadingMovies = true, moviesError = null) }
             runCatching {
                 val movies = firestore.fetchMovies(includeDrafts = false)
-                store.saveMoviesCache(movies)
+                withContext(Dispatchers.IO) { store.saveMoviesCache(movies) }
                 _state.update { it.copy(movies = movies, isLoadingMovies = false, moviesError = null) }
             }.onFailure { err ->
                 _state.update {
@@ -495,7 +948,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             runCatching {
                 val (timers, hideDefault) = firestore.fetchTimers()
-                store.saveTimersCache(timers, hideDefault)
+                withContext(Dispatchers.IO) { store.saveTimersCache(timers, hideDefault) }
                 _state.update { it.copy(timers = timers, hideDefaultTimer = hideDefault) }
             }.onFailure {
                 if (!silent) toast("Could not refresh timers.")
@@ -504,69 +957,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setSearch(query: String) = _state.update { it.copy(searchQuery = query) }
-    fun setFilter(filter: MovieFilter) = _state.update { it.copy(filter = filter) }
-    fun setSort(sort: MovieSort) = _state.update { it.copy(sort = sort) }
-    fun openMovie(movie: Movie) = _state.update { it.copy(selectedMovie = movie) }
+    fun setFilter(filter: MovieFilter) {
+        SoundFx.click()
+        _state.update { it.copy(filter = filter) }
+    }
+    fun setSort(sort: MovieSort) {
+        SoundFx.click()
+        _state.update { it.copy(sort = sort) }
+    }
+    fun openMovie(movie: Movie) {
+        SoundFx.click()
+        _state.update { it.copy(selectedMovie = movie) }
+    }
     fun closeMovie() = _state.update { it.copy(selectedMovie = null) }
 
     /* ═══════════ TRACKER SYNC ═══════════ */
-    private suspend fun loadCloudTracker(session: AuthSession) {
-        runCatching {
-            val cloud = firestore.fetchTracker(session.uid, session.idToken)
-            val owner = store.localOwnerUid
-            val local = _state.value.tracker
-            val localIsGuest = owner.isEmpty()
-            val merged = when {
-                cloud == null -> local
-                localIsGuest && !local.isEmpty -> {
-                    val w = cloud.watched + local.watched
-                    val f = cloud.favorites + local.favorites
-                    val d = (cloud.dropped + local.dropped).filterKeys { w[it] != true }
-                    TrackerState(w, f, d)
-                }
-                else -> cloud
-            }
-            store.localOwnerUid = session.uid
-            store.saveTracker(merged)
-            _state.update { it.copy(tracker = merged, syncStatus = "Synced") }
-            if (cloud == null || (localIsGuest && !local.isEmpty)) {
-                firestore.saveTracker(session.uid, merged, session.idToken)
-            }
-        }.onFailure {
-            _state.update { it.copy(syncStatus = "Sync failed") }
-        }
-    }
-
     private fun commitTracker(next: TrackerState) {
-        store.saveTracker(next)
+        viewModelScope.launch(Dispatchers.IO) { store.saveTracker(next) }
         _state.update { it.copy(tracker = next) }
-        if (_state.value.session != null) {
-            _state.update { it.copy(syncStatus = "Syncing…") }
-            cloudSaveJob?.cancel()
-            cloudSaveJob = viewModelScope.launch {
-                delay(450)
-                pushTrackerNow()
-            }
+        val session = _state.value.session ?: return
+        _state.update { it.copy(syncStatus = if (it.isOffline) "Offline (queued)" else "Syncing…") }
+        cloudSaveJob?.cancel()
+        cloudSaveJob = viewModelScope.launch {
+            delay(250)
+            writeTrackerToFirestore(session.uid, next)
         }
     }
 
     fun pushTrackerNow() {
-        viewModelScope.launch {
-            flushCloudSave()
-        }
+        val session = _state.value.session ?: return
+        writeTrackerToFirestore(session.uid, _state.value.tracker)
     }
 
     private suspend fun flushCloudSave() {
         cloudSaveJob?.cancel()
         cloudSaveJob = null
         val session = _state.value.session ?: return
-        runCatching {
-            val valid = ensureValidSession()
-            firestore.saveTracker(valid.uid, _state.value.tracker, valid.idToken)
-            _state.update { it.copy(syncStatus = "Synced") }
-        }.onFailure {
-            _state.update { it.copy(syncStatus = "Save failed") }
-        }
+        writeTrackerToFirestore(session.uid, _state.value.tracker)
     }
 
     fun toggleWatched(movieId: String) {
@@ -579,6 +1006,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             w[movieId] = true
             d.remove(movieId)
         }
+        SoundFx.click()
         commitTracker(current.copy(watched = w, dropped = d))
     }
 
@@ -586,6 +1014,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val current = _state.value.tracker
         val f = current.favorites.toMutableMap()
         if (f[movieId] == true) f.remove(movieId) else f[movieId] = true
+        SoundFx.click()
         commitTracker(current.copy(favorites = f))
     }
 
@@ -599,11 +1028,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             d[movieId] = true
             w.remove(movieId)
         }
+        SoundFx.click()
         commitTracker(current.copy(watched = w, dropped = d))
     }
 
     fun resetTracker() {
         commitTracker(TrackerState())
+        SoundFx.success()
         toast("✓ Tracker reset")
     }
 

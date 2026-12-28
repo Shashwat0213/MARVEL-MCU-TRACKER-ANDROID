@@ -1,7 +1,11 @@
 <resources>
     <style name="Theme.McuTracker" parent="android:Theme.Material.NoActionBar">
-        <item name="android:statusBarColor">#090A0F</item>
-        <item name="android:navigationBarColor">#090A0F</item>
         <item name="android:windowBackground">#090A0F</item>
+    </style>
+
+    <style name="Theme.McuTracker.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#050810</item>
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="postSplashScreenTheme">@style/Theme.McuTracker</item>
     </style>
 </resources>

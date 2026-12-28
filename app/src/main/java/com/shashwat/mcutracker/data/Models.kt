@@ -1,5 +1,6 @@
 package com.shashwat.mcutracker.data
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -61,6 +62,7 @@ enum class HeroThemeKey(
     )
 }
 
+@Immutable
 @Serializable
 data class AuthSession(
     val uid: String = "",
@@ -81,6 +83,7 @@ data class AuthSession(
         get() = role == "admin" || email.equals(AppConfig.ADMIN_EMAIL, ignoreCase = true)
 }
 
+@Immutable
 @Serializable
 data class Movie(
     val id: String = "",
@@ -114,12 +117,13 @@ data class Movie(
 
     val typeBadge: String
         get() = when (type) {
-            "series" -> "📺 SERIES"
+            "series" -> "📺 WEB SERIES"
             "special" -> "⭐ SPECIAL"
             else -> "🎬 MOVIE"
         }
 }
 
+@Immutable
 @Serializable
 data class ReleaseTimer(
     val id: String = "",
@@ -131,6 +135,7 @@ data class ReleaseTimer(
     val hideDefault: Boolean = false
 )
 
+@Immutable
 @Serializable
 data class AppUser(
     val uid: String = "",
@@ -143,6 +148,7 @@ data class AppUser(
         get() = email.equals(AppConfig.ADMIN_EMAIL, ignoreCase = true)
 }
 
+@Immutable
 @Serializable
 data class FeedbackItem(
     val id: String = "",
@@ -151,6 +157,7 @@ data class FeedbackItem(
     val createdAtMillis: Long = 0L
 )
 
+@Immutable
 @Serializable
 data class TrackerState(
     val watched: Map<String, Boolean> = emptyMap(),
@@ -161,6 +168,7 @@ data class TrackerState(
         get() = watched.isEmpty() && favorites.isEmpty() && dropped.isEmpty()
 }
 
+@Immutable
 @Serializable
 data class TmdbSearchItem(
     val id: Long,
@@ -170,6 +178,7 @@ data class TmdbSearchItem(
     val posterUrl: String
 )
 
+@Immutable
 @Serializable
 data class TmdbDetails(
     val slug: String,

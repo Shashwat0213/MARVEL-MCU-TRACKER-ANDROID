@@ -27,6 +27,14 @@ class LocalStore(context: Context) {
         get() = prefs.getBoolean(KEY_LIGHT_MODE, false)
         set(value) = prefs.edit().putBoolean(KEY_LIGHT_MODE, value).apply()
 
+    var soundEnabled: Boolean
+        get() = prefs.getBoolean(KEY_SOUND_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_SOUND_ENABLED, value).apply()
+
+    var notificationsEnabled: Boolean
+        get() = prefs.getBoolean(KEY_NOTIFICATIONS_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_NOTIFICATIONS_ENABLED, value).apply()
+
     var localOwnerUid: String
         get() = prefs.getString(KEY_OWNER_UID, "") ?: ""
         set(value) = prefs.edit().putString(KEY_OWNER_UID, value).apply()
@@ -79,16 +87,27 @@ class LocalStore(context: Context) {
         return timers to prefs.getBoolean(KEY_HIDE_DEFAULT_TIMER, false)
     }
 
+    fun saveKnownMovieIds(ids: Set<String>) {
+        prefs.edit().putStringSet(KEY_KNOWN_MOVIE_IDS, ids).apply()
+    }
+
+    fun loadKnownMovieIds(): Set<String>? {
+        return prefs.getStringSet(KEY_KNOWN_MOVIE_IDS, null)?.toSet()
+    }
+
     private companion object {
         const val KEY_VISITED = "visited"
         const val KEY_GUEST_NAME = "guest_name"
         const val KEY_THEME = "hero_theme"
         const val KEY_LIGHT_MODE = "light_mode"
+        const val KEY_SOUND_ENABLED = "sound_enabled"
+        const val KEY_NOTIFICATIONS_ENABLED = "notifications_enabled"
         const val KEY_OWNER_UID = "local_owner_uid"
         const val KEY_SESSION = "auth_session"
         const val KEY_TRACKER = "tracker_state"
         const val KEY_MOVIES_CACHE = "movies_cache"
         const val KEY_TIMERS_CACHE = "timers_cache"
         const val KEY_HIDE_DEFAULT_TIMER = "hide_default_timer"
+        const val KEY_KNOWN_MOVIE_IDS = "known_movie_ids"
     }
 }

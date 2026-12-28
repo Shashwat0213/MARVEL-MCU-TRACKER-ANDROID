@@ -2,12 +2,10 @@ package com.shashwat.mcutracker.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,15 +15,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Email
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
@@ -34,7 +28,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -48,29 +41,33 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import com.shashwat.mcutracker.R
 import com.shashwat.mcutracker.data.AppConfig
+import com.shashwat.mcutracker.ui.components.GoogleGIcon
 import com.shashwat.mcutracker.ui.state.MainUiState
+import com.shashwat.mcutracker.ui.theme.OrbitronFontFamily
 
+/**
+ * Matches website index.html #loginScreen layout, colors, and exact Google button placement.
+ */
 @Composable
 fun AuthScreen(
     state: MainUiState,
     onSignIn: (String, String) -> Unit,
     onSignUp: (String, String, String) -> Unit,
+    onGoogleSignIn: () -> Unit,
     onForgotPassword: (String) -> Unit,
     onGuest: () -> Unit,
     onClearError: () -> Unit
@@ -82,27 +79,20 @@ fun AuthScreen(
     var showPassword by remember { mutableStateOf(false) }
 
     val submit = {
-        if (isSignUp) {
-            onSignUp(name, email, password)
-        } else {
-            onSignIn(email, password)
-        }
+        if (isSignUp) onSignUp(name, email, password)
+        else onSignIn(email, password)
     }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedTextColor = Color.White,
         unfocusedTextColor = Color.White,
-        focusedBorderColor = MaterialTheme.colorScheme.primary,
-        unfocusedBorderColor = Color(0x55FFFFFF),
-        focusedLabelColor = MaterialTheme.colorScheme.primary,
-        unfocusedLabelColor = Color(0xB3FFFFFF),
-        cursorColor = MaterialTheme.colorScheme.primary,
-        focusedLeadingIconColor = MaterialTheme.colorScheme.primary,
-        unfocusedLeadingIconColor = Color(0xB3FFFFFF),
-        focusedTrailingIconColor = Color(0xCCFFFFFF),
-        unfocusedTrailingIconColor = Color(0x99FFFFFF),
-        focusedContainerColor = Color(0x55000000),
-        unfocusedContainerColor = Color(0x44000000)
+        focusedBorderColor = Color(0xFF00E5FF),
+        unfocusedBorderColor = Color(0xFF374151),
+        focusedLabelColor = Color(0xFF00E5FF),
+        unfocusedLabelColor = Color(0xFF9CA3AF),
+        cursorColor = Color(0xFF00E5FF),
+        focusedContainerColor = Color(0x66000000),
+        unfocusedContainerColor = Color(0x66000000)
     )
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -115,15 +105,7 @@ fun AuthScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            Color(0xBB05070D),
-                            Color(0xDD070A12),
-                            Color(0xF505070D)
-                        )
-                    )
-                )
+                .background(Color(0xC8000000))
         )
 
         Column(
@@ -131,115 +113,80 @@ fun AuthScreen(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .imePadding()
-                .padding(horizontal = 24.dp, vertical = 48.dp),
+                .padding(horizontal = 20.dp, vertical = 40.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Image(
-                painter = painterResource(R.drawable.mcu_logo),
-                contentDescription = "MCU Tracker Logo",
-                modifier = Modifier
-                    .size(82.dp)
-                    .clip(CircleShape)
-            )
-            Spacer(Modifier.height(14.dp))
-            Text(
-                text = "MARVEL MCU TRACKER",
-                color = Color.White,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Black,
-                letterSpacing = 1.6.sp,
-                textAlign = TextAlign.Center
-            )
-            Text(
-                text = "Track every movie, series & special in story order",
-                color = Color(0xFFB8C4D9),
-                fontSize = 13.sp,
-                textAlign = TextAlign.Center
-            )
-
-            Spacer(Modifier.height(26.dp))
-
             Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = Color(0xCC111622),
-                border = BorderStroke(1.dp, Color(0x33FFFFFF)),
+                shape = RoundedCornerShape(20.dp),
+                color = Color(0xF2111827),
+                border = BorderStroke(1.dp, Color(0x1AFFFFFF)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0x66000000))
-                            .padding(4.dp)
-                    ) {
-                        AuthModeTab(
-                            title = "Sign In",
-                            selected = !isSignUp,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                isSignUp = false
-                                onClearError()
-                            }
-                        )
-                        AuthModeTab(
-                            title = "Create Account",
-                            selected = isSignUp,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                isSignUp = true
-                                onClearError()
-                            }
-                        )
-                    }
+                Column(
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = if (isSignUp) "Create Account" else "Sign In",
+                        color = Color.White,
+                        fontFamily = OrbitronFontFamily,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Black,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Access your MCU journey across devices.",
+                        color = Color(0xFF9CA3AF),
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center
+                    )
 
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(26.dp))
 
                     AnimatedVisibility(visible = isSignUp) {
                         Column {
                             OutlinedTextField(
                                 value = name,
-                                onValueChange = { name = it; onClearError() },
+                                onValueChange = { name = it.take(24); onClearError() },
                                 label = { Text("Display Name") },
-                                leadingIcon = { Icon(Icons.Outlined.Person, null) },
                                 singleLine = true,
                                 colors = fieldColors,
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             )
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(14.dp))
                         }
                     }
 
                     OutlinedTextField(
                         value = email,
                         onValueChange = { email = it; onClearError() },
-                        label = { Text("Email") },
-                        leadingIcon = { Icon(Icons.Outlined.Email, null) },
+                        label = { Text("Email Address") },
                         singleLine = true,
                         colors = fieldColors,
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Email,
                             imeAction = ImeAction.Next
                         ),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(14.dp))
 
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it; onClearError() },
                         label = { Text("Password") },
-                        leadingIcon = { Icon(Icons.Outlined.Lock, null) },
                         trailingIcon = {
                             IconButton(onClick = { showPassword = !showPassword }) {
                                 Icon(
                                     if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                    contentDescription = "Toggle password"
+                                    contentDescription = "Toggle password",
+                                    tint = Color(0xFF9CA3AF)
                                 )
                             }
                         },
@@ -251,132 +198,149 @@ fun AuthScreen(
                             imeAction = ImeAction.Done
                         ),
                         keyboardActions = KeyboardActions(onDone = { submit() }),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    if (!isSignUp) {
-                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                            TextButton(
-                                onClick = { onForgotPassword(email) },
-                                enabled = !state.authBusy
-                            ) {
-                                Text(
-                                    "Forgot password?",
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontSize = 12.sp
-                                )
-                            }
-                        }
-                    } else {
-                        Spacer(Modifier.height(10.dp))
-                    }
+                    Spacer(Modifier.height(14.dp))
 
                     AnimatedVisibility(visible = state.authError.isNotBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = Color(0x33EF4444),
-                            border = BorderStroke(1.dp, Color(0x88EF4444)),
+                        Text(
+                            text = state.authError,
+                            color = Color(0xFFF87171),
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(bottom = 12.dp)
+                        )
+                    }
+
+                    // Main cyan gradient button matching .btn-auth-main
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .background(
+                                Brush.linearGradient(listOf(Color(0xFF00E5FF), Color(0xFF0077FF))),
+                                RoundedCornerShape(12.dp)
+                            )
+                    ) {
+                        Button(
+                            onClick = submit,
+                            enabled = !state.authBusy,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.Transparent,
+                                disabledContainerColor = Color.Transparent,
+                                contentColor = Color.Black
+                            ),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            if (state.authBusy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color.Black
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Please wait…", fontWeight = FontWeight.ExtraBold)
+                            } else {
+                                Text(
+                                    if (isSignUp) "Create Account" else "Sign In with Email",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 14.sp
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(6.dp))
+
+                    TextButton(
+                        onClick = {
+                            isSignUp = !isSignUp
+                            onClearError()
+                        }
+                    ) {
+                        Text(
+                            if (isSignUp) "Already have an account? Sign In" else "New here? Create an account",
+                            color = Color(0xFF38BDF8),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textDecoration = TextDecoration.Underline
+                        )
+                    }
+
+                    if (!isSignUp) {
+                        TextButton(
+                            onClick = { onForgotPassword(email) },
+                            enabled = !state.authBusy
                         ) {
                             Text(
-                                text = state.authError,
-                                color = Color(0xFFFCA5A5),
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(12.dp)
+                                "Forgot password?",
+                                color = Color(0xFF9CA3AF),
+                                fontSize = 11.sp
                             )
                         }
                     }
 
+                    // OR divider
+                    Spacer(Modifier.height(8.dp))
+                    androidx.compose.foundation.layout.Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        HorizontalDivider(modifier = Modifier.weight(1f), color = Color(0xFF374151))
+                        Text("  OR  ", color = Color(0xFF6B7280), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        HorizontalDivider(modifier = Modifier.weight(1f), color = Color(0xFF374151))
+                    }
+                    Spacer(Modifier.height(14.dp))
+
+                    // Exact website Google button placement (.btn-auth-google)
                     Button(
-                        onClick = submit,
+                        onClick = onGoogleSignIn,
                         enabled = !state.authBusy,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
+                            containerColor = Color.White,
+                            contentColor = Color(0xFF333333)
                         ),
+                        border = BorderStroke(1.dp, Color(0xFF374151)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp)
                     ) {
-                        if (state.authBusy) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Text("Please wait…", fontWeight = FontWeight.Bold)
-                        } else {
-                            Text(
-                                if (isSignUp) "Create Account" else "Sign In",
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 15.sp
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(14.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        HorizontalDivider(modifier = Modifier.weight(1f), color = Color(0x33FFFFFF))
+                        GoogleGIcon()
+                        Spacer(Modifier.width(10.dp))
                         Text(
-                            "  OR  ",
-                            color = Color(0x99FFFFFF),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+                            "Continue with Google",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
                         )
-                        HorizontalDivider(modifier = Modifier.weight(1f), color = Color(0x33FFFFFF))
                     }
-                    Spacer(Modifier.height(14.dp))
 
+                    Spacer(Modifier.height(10.dp))
+
+                    // Guest button matching .btn-auth-guest
                     OutlinedButton(
                         onClick = onGuest,
                         enabled = !state.authBusy,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, Color(0x55FFFFFF)),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(0.dp, Color.Transparent),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .height(46.dp)
                     ) {
-                        Text("Continue as Guest (Local)", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Continue as Guest",
+                            color = Color(0xFF9CA3AF),
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp
+                        )
                     }
                 }
             }
-
-            Spacer(Modifier.height(16.dp))
-            Text(
-                text = "Synced directly with your live Firebase project.\nGoogle Sign-In can be enabled later by adding google-services.json + SHA-1.",
-                color = Color(0x88FFFFFF),
-                fontSize = 11.sp,
-                textAlign = TextAlign.Center
-            )
         }
-    }
-}
-
-@Composable
-private fun AuthModeTab(
-    title: String,
-    selected: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        shape = RoundedCornerShape(9.dp),
-        color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
-    ) {
-        Text(
-            text = title,
-            color = if (selected) MaterialTheme.colorScheme.onPrimary else Color(0xCCFFFFFF),
-            fontWeight = FontWeight.Bold,
-            fontSize = 13.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(vertical = 10.dp)
-        )
     }
 }
