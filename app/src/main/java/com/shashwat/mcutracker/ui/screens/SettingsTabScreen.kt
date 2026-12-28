@@ -35,6 +35,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -233,6 +237,43 @@ fun SettingsTabScreen(
                         checked = state.lightMode,
                         onCheckedChange = { onToggleLightMode() }
                     )
+                    HorizontalDivider(color = palette.border.copy(alpha = 0.4f))
+                    val settingsContext = androidx.compose.ui.platform.LocalContext.current
+                    val localStore = androidx.compose.runtime.remember(settingsContext) {
+                        com.shashwat.mcutracker.data.LocalStore(settingsContext)
+                    }
+                    var selectedSaveLoc by androidx.compose.runtime.remember {
+                        androidx.compose.runtime.mutableStateOf(localStore.downloadSaveLocation)
+                    }
+                    Text("Download Location", color = palette.text, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text(selectedSaveLoc.desc, color = palette.muted, fontSize = 10.sp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        com.shashwat.mcutracker.data.DownloadSaveLocation.entries.forEach { loc ->
+                            val active = loc == selectedSaveLoc
+                            Surface(
+                                onClick = {
+                                    selectedSaveLoc = loc
+                                    localStore.downloadSaveLocation = loc
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (active) palette.glow else palette.card2,
+                                border = BorderStroke(if (active) 1.5.dp else 1.dp, if (active) palette.accent else palette.border),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    loc.label,
+                                    color = if (active) palette.accent2 else palette.text,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
                     HorizontalDivider(color = palette.border.copy(alpha = 0.4f))
                     Text("Hero Theme", color = palette.text, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {

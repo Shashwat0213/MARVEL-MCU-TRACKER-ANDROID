@@ -8,9 +8,8 @@ import android.graphics.Color as AndroidColor
 import android.media.AudioManager
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
-import android.view.ViewGroup
+import android.view.LayoutInflater
 import android.view.WindowManager
-import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -23,6 +22,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,8 +38,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
@@ -59,12 +62,17 @@ import androidx.compose.material.icons.outlined.Replay10
 import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Subtitles
+import androidx.compose.material.icons.outlined.ZoomIn
+import androidx.compose.material.icons.outlined.ZoomOut
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Slider
@@ -85,8 +93,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
@@ -106,6 +116,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -120,6 +131,7 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import com.shashwat.mcutracker.R
 import com.shashwat.mcutracker.data.VideoPlaybackHelper
 import com.shashwat.mcutracker.data.VideoPlayerTarget
 import com.shashwat.mcutracker.ui.theme.LocalHeroPalette
@@ -130,36 +142,101 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private enum class PlayerAspectMode(val label: String, val resizeMode: Int) {
-    FIT("Fit", AspectRatioFrameLayout.RESIZE_MODE_FIT),
-    CROP("Crop", AspectRatioFrameLayout.RESIZE_MODE_ZOOM),
-    FILL("Stretch", AspectRatioFrameLayout.RESIZE_MODE_FILL),
-    FIXED_16_9("16:9", AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH)
+private enum class PlayerAspectMode(val label: String, val desc: String, val resizeMode: Int) {
+    FIT("Normal (Fit)", "Original video size & aspect ratio (no crop, no stretch)", AspectRatioFrameLayout.RESIZE_MODE_FIT),
+    CROP("Crop (Fill)", "Fill full screen evenly without stretching", AspectRatioFrameLayout.RESIZE_MODE_ZOOM),
+    STRETCH("Stretch", "Stretch video to fill edges", AspectRatioFrameLayout.RESIZE_MODE_FILL)
 }
 
 private data class TrackOption(
     val id: String,
     val label: String,
-    val group: Tracks.Group?,
+    val subtitle: String,
+    val group: Tracks.Group,
     val trackIndex: Int,
-    val selected: Boolean
+    val selected: Boolean,
+    val supported: Boolean
 )
 
 private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
 
+private val LANG_NAME_MAP = mapOf(
+    "hi" to "Hindi", "hin" to "Hindi",
+    "en" to "English", "eng" to "English",
+    "ta" to "Tamil", "tam" to "Tamil",
+    "te" to "Telugu", "tel" to "Telugu",
+    "ml" to "Malayalam", "mal" to "Malayalam",
+    "kn" to "Kannada", "kan" to "Kannada",
+    "bn" to "Bengali", "ben" to "Bengali",
+    "mr" to "Marathi", "mar" to "Marathi",
+    "gu" to "Gujarati", "guj" to "Gujarati",
+    "pa" to "Punjabi", "pan" to "Punjabi",
+    "ur" to "Urdu", "urd" to "Urdu",
+    "es" to "Spanish", "spa" to "Spanish",
+    "fr" to "French", "fra" to "French", "fre" to "French",
+    "de" to "German", "deu" to "German", "ger" to "German",
+    "it" to "Italian", "ita" to "Italian",
+    "pt" to "Portuguese", "por" to "Portuguese",
+    "ru" to "Russian", "rus" to "Russian",
+    "ja" to "Japanese", "jpn" to "Japanese",
+    "ko" to "Korean", "kor" to "Korean",
+    "zh" to "Chinese", "zho" to "Chinese", "chi" to "Chinese",
+    "ar" to "Arabic", "ara" to "Arabic",
+    "tr" to "Turkish", "tur" to "Turkish",
+    "id" to "Indonesian", "ind" to "Indonesian",
+    "th" to "Thai", "tha" to "Thai"
+)
+
+private fun formatLanguageName(rawCode: String?): String? {
+    val code = rawCode?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() && it != "und" } ?: return null
+    val base = code.substringBefore('-').substringBefore('_')
+    LANG_NAME_MAP[code]?.let { return it }
+    LANG_NAME_MAP[base]?.let { return it }
+    val localeDisplay = runCatching { Locale.forLanguageTag(code).getDisplayLanguage(Locale.ENGLISH) }.getOrNull()
+    return localeDisplay?.takeIf { it.isNotBlank() && !it.equals(code, ignoreCase = true) }
+        ?: code.uppercase(Locale.ROOT)
+}
+
+private fun formatAudioCodec(mimeType: String?): String? = when (mimeType?.lowercase(Locale.ROOT)) {
+    MimeTypes.AUDIO_AAC -> "AAC"
+    MimeTypes.AUDIO_AC3 -> "AC3"
+    MimeTypes.AUDIO_E_AC3 -> "EAC3"
+    MimeTypes.AUDIO_E_AC3_JOC -> "EAC3 Atmos"
+    MimeTypes.AUDIO_DTS -> "DTS"
+    MimeTypes.AUDIO_DTS_HD -> "DTS-HD"
+    MimeTypes.AUDIO_OPUS -> "Opus"
+    MimeTypes.AUDIO_VORBIS -> "Vorbis"
+    MimeTypes.AUDIO_FLAC -> "FLAC"
+    MimeTypes.AUDIO_MPEG -> "MP3"
+    else -> null
+}
+
+private fun formatChannels(count: Int): String? = when (count) {
+    1 -> "Mono"
+    2 -> "Stereo"
+    6 -> "5.1"
+    8 -> "7.1"
+    else -> if (count > 0) "${count}ch" else null
+}
+
+private fun buildAudioMeta(fmt: Format, supported: Boolean): String {
+    val parts = mutableListOf<String>()
+    formatChannels(fmt.channelCount)?.let(parts::add)
+    formatAudioCodec(fmt.sampleMimeType)?.let(parts::add)
+    if (!supported) parts.add("May need external player")
+    return parts.joinToString(" • ")
+}
+
 /**
- * MX Player–style built-in video player powered by AndroidX Media3 (ExoPlayer).
- * Features:
- * - Auto fullscreen immersive landscape (+ Rotate toggle)
+ * MX Player–style built-in video player powered by AndroidX Media3 (ExoPlayer) + TextureView:
+ * - True Normal (Fit) / Crop (Fill) / Stretch modes + two-finger Pinch-to-Zoom (50%–300%) + Zoom sliders
+ * - Smooth pan while zoomed > 100%
  * - Horizontal swipe anywhere to Seek forward / backward with live delta preview
- * - Vertical swipe Left side = Brightness (0%–100%)
- * - Vertical swipe Right side = Volume (0%–100% + Software Boost up to 200% via LoudnessEnhancer)
+ * - Vertical swipe Left = Brightness (0%–100%), Right = Volume (0%–100% + 200% Boost)
  * - Double-tap Left / Right (-10s / +10s) & Center (Play / Pause)
- * - Embedded Subtitles toggle + load external .srt / .vtt / .ass subtitle file
- * - Dual-Audio / Multi-Audio track switcher
- * - Playback speed (0.5x–2.0x), Aspect Ratio (Fit / Crop / Stretch / 16:9), Lock Controls
- * - Persistent resume position per movie
- * - External player fallback if a rare codec fails
+ * - Full Multi-Language Audio track picker (shows ALL tracks incl. AC3/EAC3 with Hindi/English labels)
+ * - Embedded Subtitles toggle + load external .srt / .vtt / .ass file
+ * - Playback speed (0.5x–2.0x), Screen Lock, Rotate, Resume Position & External player fallback
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -194,6 +271,13 @@ fun VideoPlayerScreen(
     var aspectMode by remember { mutableStateOf(PlayerAspectMode.FIT) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
 
+    // Pinch-to-Zoom & Pan state (50% .. 300%)
+    var videoZoom by remember { mutableFloatStateOf(1.0f) }
+    var panX by remember { mutableFloatStateOf(0f) }
+    var panY by remember { mutableFloatStateOf(0f) }
+    var showZoomOsd by remember { mutableStateOf(false) }
+    var zoomOsdTick by remember { mutableIntStateOf(0) }
+
     // Track lists & dialogs
     var audioTracks by remember { mutableStateOf<List<TrackOption>>(emptyList()) }
     var subtitleTracks by remember { mutableStateOf<List<TrackOption>>(emptyList()) }
@@ -201,6 +285,7 @@ fun VideoPlayerScreen(
     var showAudioDialog by remember { mutableStateOf(false) }
     var showSubtitleDialog by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
+    var showAspectDialog by remember { mutableStateOf(false) }
 
     // Gesture OSD states
     var containerSize by remember { mutableStateOf(IntSize(1, 1)) }
@@ -231,7 +316,7 @@ fun VideoPlayerScreen(
 
     var loudnessEnhancer by remember { mutableStateOf<LoudnessEnhancer?>(null) }
 
-    // Resolve safe Uri
+    // Resolve safe Uri (supports direct file path AND public MediaStore content:// Uri)
     val mediaUri = remember(target) {
         if (target.localFilePath.isNotBlank() && File(target.localFilePath).exists()) {
             Uri.fromFile(File(target.localFilePath))
@@ -269,6 +354,91 @@ fun VideoPlayerScreen(
             }
     }
 
+    // Clamp pan nicely whenever zoom changes
+    fun setZoomAndClamp(newZoom: Float, showOsd: Boolean = true) {
+        val z = newZoom.coerceIn(0.5f, 3.0f)
+        videoZoom = z
+        if (z <= 1.01f) {
+            panX = 0f
+            panY = 0f
+        } else {
+            val maxPanX = (containerSize.width * (z - 1f)) / 2f
+            val maxPanY = (containerSize.height * (z - 1f)) / 2f
+            panX = panX.coerceIn(-maxPanX, maxPanX)
+            panY = panY.coerceIn(-maxPanY, maxPanY)
+        }
+        if (showOsd) {
+            showZoomOsd = true
+            zoomOsdTick++
+        }
+    }
+
+    // Parse ALL Audio & Subtitle tracks (never hide unsupported AC3/EAC3 tracks so user sees all languages!)
+    fun refreshTrackLists(tracks: Tracks) {
+        val audios = mutableListOf<TrackOption>()
+        val subs = mutableListOf<TrackOption>()
+        var aIdx = 1
+        var sIdx = 1
+        for (group in tracks.groups) {
+            when (group.type) {
+                C.TRACK_TYPE_AUDIO -> {
+                    for (i in 0 until group.length) {
+                        val fmt = group.getTrackFormat(i)
+                        val supported = group.isTrackSupported(i)
+                        val lang = formatLanguageName(fmt.language)
+                        val title = fmt.label?.takeIf { it.isNotBlank() }
+                        val mainLabel = when {
+                            !title.isNullOrBlank() && !lang.isNullOrBlank() && !title.contains(lang, ignoreCase = true) -> "$lang • $title"
+                            !title.isNullOrBlank() -> title
+                            !lang.isNullOrBlank() -> lang
+                            else -> "Audio Track $aIdx"
+                        }
+                        audios.add(
+                            TrackOption(
+                                id = "a_${aIdx}_$i",
+                                label = mainLabel,
+                                subtitle = buildAudioMeta(fmt, supported),
+                                group = group,
+                                trackIndex = i,
+                                selected = group.isTrackSelected(i),
+                                supported = supported
+                            )
+                        )
+                        aIdx++
+                    }
+                }
+                C.TRACK_TYPE_TEXT -> {
+                    for (i in 0 until group.length) {
+                        val fmt = group.getTrackFormat(i)
+                        val supported = group.isTrackSupported(i)
+                        val lang = formatLanguageName(fmt.language)
+                        val title = fmt.label?.takeIf { it.isNotBlank() }
+                        val mainLabel = when {
+                            !title.isNullOrBlank() && !lang.isNullOrBlank() && !title.contains(lang, ignoreCase = true) -> "$lang • $title"
+                            !title.isNullOrBlank() -> title
+                            !lang.isNullOrBlank() -> lang
+                            else -> "Subtitle $sIdx"
+                        }
+                        subs.add(
+                            TrackOption(
+                                id = "s_${sIdx}_$i",
+                                label = mainLabel,
+                                subtitle = if (supported) "" else "Unsupported format",
+                                group = group,
+                                trackIndex = i,
+                                selected = group.isTrackSelected(i) && !subtitlesDisabled,
+                                supported = supported
+                            )
+                        )
+                        sIdx++
+                    }
+                }
+            }
+        }
+        audioTracks = audios
+        subtitleTracks = subs
+    }
+
     // External subtitle file picker (.srt / .vtt / .ass / .ssa)
     val subtitlePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -296,6 +466,7 @@ fun VideoPlayerScreen(
                 subtitlesDisabled = false
                 trackSelector.parameters = trackSelector.buildUponParameters()
                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
                     .build()
                 exoPlayer.setMediaItem(newItem, pos)
                 exoPlayer.prepare()
@@ -307,58 +478,6 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Parse available Audio & Subtitle tracks
-    fun refreshTrackLists(tracks: Tracks) {
-        val audios = mutableListOf<TrackOption>()
-        val subs = mutableListOf<TrackOption>()
-        var aIdx = 1
-        var sIdx = 1
-        for (group in tracks.groups) {
-            when (group.type) {
-                C.TRACK_TYPE_AUDIO -> {
-                    for (i in 0 until group.length) {
-                        if (!group.isTrackSupported(i)) continue
-                        val fmt = group.getTrackFormat(i)
-                        val lang = fmt.language?.let { Locale(it).displayLanguage }?.ifBlank { null }
-                        val title = fmt.label?.takeIf { it.isNotBlank() }
-                        val label = listOfNotNull(title, lang).joinToString(" • ").ifBlank { "Audio Track $aIdx" }
-                        audios.add(
-                            TrackOption(
-                                id = "a_${aIdx}_$i",
-                                label = label,
-                                group = group,
-                                trackIndex = i,
-                                selected = group.isTrackSelected(i)
-                            )
-                        )
-                        aIdx++
-                    }
-                }
-                C.TRACK_TYPE_TEXT -> {
-                    for (i in 0 until group.length) {
-                        if (!group.isTrackSupported(i)) continue
-                        val fmt = group.getTrackFormat(i)
-                        val lang = fmt.language?.let { Locale(it).displayLanguage }?.ifBlank { null }
-                        val title = fmt.label?.takeIf { it.isNotBlank() }
-                        val label = listOfNotNull(title, lang).joinToString(" • ").ifBlank { "Subtitle $sIdx" }
-                        subs.add(
-                            TrackOption(
-                                id = "s_${sIdx}_$i",
-                                label = label,
-                                group = group,
-                                trackIndex = i,
-                                selected = group.isTrackSelected(i) && !subtitlesDisabled
-                            )
-                        )
-                        sIdx++
-                    }
-                }
-            }
-        }
-        audioTracks = audios
-        subtitleTracks = subs
-    }
-
     // Attach ExoPlayer listener & LoudnessEnhancer
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
@@ -367,6 +486,7 @@ fun VideoPlayerScreen(
                 if (state == Player.STATE_READY) {
                     durationMs = exoPlayer.duration.coerceAtLeast(0L)
                     playerError = null
+                    refreshTrackLists(exoPlayer.currentTracks)
                 }
                 if (state == Player.STATE_ENDED) {
                     controlsVisible = true
@@ -393,7 +513,12 @@ fun VideoPlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                playerError = error.localizedMessage ?: "Unable to play this video format."
+                val hint = if (error.errorCodeName.contains("DECOD", ignoreCase = true)) {
+                    "\nTry opening in External Player (MX / VLC) for full codec support."
+                } else {
+                    ""
+                }
+                playerError = (error.localizedMessage ?: "Unable to play this video format.") + hint
                 controlsVisible = true
             }
         }
@@ -469,8 +594,11 @@ fun VideoPlayerScreen(
     }
 
     // Auto-hide controls after 3.5s while playing
-    LaunchedEffect(controlsVisible, controlsHideTick, isPlaying, isLocked, showAudioDialog, showSubtitleDialog, showSpeedDialog) {
-        val anyDialog = showAudioDialog || showSubtitleDialog || showSpeedDialog
+    LaunchedEffect(
+        controlsVisible, controlsHideTick, isPlaying, isLocked,
+        showAudioDialog, showSubtitleDialog, showSpeedDialog, showAspectDialog
+    ) {
+        val anyDialog = showAudioDialog || showSubtitleDialog || showSpeedDialog || showAspectDialog
         if (controlsVisible && isPlaying && !anyDialog) {
             delay(if (isLocked) 2500L else 3500L)
             controlsVisible = false
@@ -488,6 +616,12 @@ fun VideoPlayerScreen(
         if (showBrightnessOsd) {
             delay(900L)
             showBrightnessOsd = false
+        }
+    }
+    LaunchedEffect(zoomOsdTick) {
+        if (showZoomOsd) {
+            delay(900L)
+            showZoomOsd = false
         }
     }
     LaunchedEffect(doubleTapTick) {
@@ -556,20 +690,24 @@ fun VideoPlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .clipToBounds()
             .onSizeChanged { containerSize = it }
     ) {
-        // Video Surface + Subtitles
+        // TextureView-backed PlayerView (fixes scaling, Fit/Crop/Stretch & smooth 50%–300% Pinch-to-Zoom!)
         AndroidView(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = videoZoom
+                    scaleY = videoZoom
+                    translationX = panX
+                    translationY = panY
+                },
             factory = { ctx ->
-                PlayerView(ctx).apply {
+                (LayoutInflater.from(ctx).inflate(R.layout.mcu_player_view, null, false) as PlayerView).apply {
                     useController = false
                     player = exoPlayer
                     resizeMode = aspectMode.resizeMode
-                    layoutParams = FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
                     subtitleView?.apply {
                         setStyle(
                             CaptionStyleCompat(
@@ -588,11 +726,12 @@ fun VideoPlayerScreen(
             update = { view ->
                 if (view.resizeMode != aspectMode.resizeMode) {
                     view.resizeMode = aspectMode.resizeMode
+                    view.requestLayout()
                 }
             }
         )
 
-        // MX Player Gesture Overlay (Tap, Double-Tap Seek/Play, Horizontal Seek, Vertical Brightness/Volume)
+        // Unified MX Player Gesture Overlay (Tap, Double-Tap, Pinch-to-Zoom, Pan, Seek, Brightness, Volume)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -644,14 +783,14 @@ fun VideoPlayerScreen(
                         val startX = down.position.x
                         var totalDx = 0f
                         var totalDy = 0f
-                        // 0 = undecided, 1 = horizontal seek, 2 = vertical brightness (left), 3 = vertical volume (right)
+                        // 0 = undecided, 1 = seek, 2 = brightness (left), 3 = volume (right), 4 = pinch zoom/pan
                         var mode = 0
                         val isLeftSide = startX < (containerSize.width / 2f)
 
                         while (true) {
                             val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) {
+                            val pressedChanges = event.changes.filter { it.pressed }
+                            if (pressedChanges.isEmpty()) {
                                 if (mode == 1 && seekGestureActive) {
                                     exoPlayer.seekTo(seekPreviewPosMs)
                                     currentPosMs = seekPreviewPosMs
@@ -660,6 +799,35 @@ fun VideoPlayerScreen(
                                 }
                                 break
                             }
+
+                            // Two-finger Pinch-to-Zoom & Pan takes instant priority!
+                            if (pressedChanges.size >= 2) {
+                                mode = 4
+                                if (seekGestureActive) seekGestureActive = false
+                                val zoomChange = event.calculateZoom()
+                                val panChange = event.calculatePan()
+                                if (abs(zoomChange - 1f) > 0.004f || panChange.x != 0f || panChange.y != 0f) {
+                                    val nextZoom = (videoZoom * zoomChange).coerceIn(0.5f, 3.0f)
+                                    if (nextZoom > 1.01f) {
+                                        val maxPanX = (containerSize.width * (nextZoom - 1f)) / 2f
+                                        val maxPanY = (containerSize.height * (nextZoom - 1f)) / 2f
+                                        panX = (panX + panChange.x).coerceIn(-maxPanX, maxPanX)
+                                        panY = (panY + panChange.y).coerceIn(-maxPanY, maxPanY)
+                                    } else {
+                                        panX = 0f
+                                        panY = 0f
+                                    }
+                                    videoZoom = nextZoom
+                                    showZoomOsd = true
+                                    zoomOsdTick++
+                                    event.changes.forEach { it.consume() }
+                                }
+                                continue
+                            }
+
+                            if (mode == 4) continue // Wait until all fingers lift after a pinch
+
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: continue
                             val delta = change.positionChange()
                             if (delta.x == 0f && delta.y == 0f) continue
                             totalDx += delta.x
@@ -727,7 +895,7 @@ fun VideoPlayerScreen(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .padding(24.dp)
-                    .widthIn(max = 360.dp)
+                    .widthIn(max = 380.dp)
             ) {
                 Column(
                     modifier = Modifier.padding(20.dp),
@@ -764,6 +932,40 @@ fun VideoPlayerScreen(
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981), contentColor = Color.White)
                         ) { Text("Open External", fontWeight = FontWeight.Bold) }
                     }
+                }
+            }
+        }
+
+        // Live Pinch-to-Zoom OSD (center)
+        AnimatedVisibility(
+            visible = showZoomOsd && !seekGestureActive,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            Surface(
+                color = Color(0xCC070A11),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.65f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        if (videoZoom >= 1.0f) Icons.Outlined.ZoomIn else Icons.Outlined.ZoomOut,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        "ZOOM ${(videoZoom * 100f).roundToInt()}%",
+                        color = Color.White,
+                        fontFamily = OrbitronFontFamily,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Black
+                    )
                 }
             }
         }
@@ -930,63 +1132,120 @@ fun VideoPlayerScreen(
                         .background(
                             Brush.verticalGradient(listOf(Color(0xDD000000), Color.Transparent))
                         )
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onClose) {
+                    IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = Color.White)
                     }
                     Text(
                         text = target.title,
                         color = Color.White,
                         fontFamily = OrbitronFontFamily,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).padding(end = 4.dp)
                     )
-                    IconButton(onClick = {
-                        isLocked = true
-                        controlsVisible = true
-                        controlsHideTick++
-                    }) {
-                        Icon(Icons.Outlined.Lock, contentDescription = "Lock screen", tint = Color.White)
+                    IconButton(
+                        onClick = {
+                            isLocked = true
+                            controlsVisible = true
+                            controlsHideTick++
+                        },
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(Icons.Outlined.Lock, contentDescription = "Lock screen", tint = Color.White, modifier = Modifier.size(20.dp))
                     }
-                    IconButton(onClick = { showAudioDialog = true }) {
-                        Icon(Icons.Outlined.Audiotrack, contentDescription = "Audio track", tint = Color.White)
+                    IconButton(
+                        onClick = {
+                            refreshTrackLists(exoPlayer.currentTracks)
+                            showAudioDialog = true
+                        },
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        if (audioTracks.size > 1) {
+                            BadgedBox(
+                                badge = {
+                                    Badge(containerColor = palette.accent, contentColor = Color(0xFF05070D)) {
+                                        Text(audioTracks.size.toString(), fontSize = 8.sp, fontWeight = FontWeight.Black)
+                                    }
+                                }
+                            ) {
+                                Icon(Icons.Outlined.Audiotrack, contentDescription = "Audio track", tint = palette.accent, modifier = Modifier.size(20.dp))
+                            }
+                        } else {
+                            Icon(Icons.Outlined.Audiotrack, contentDescription = "Audio track", tint = Color.White, modifier = Modifier.size(20.dp))
+                        }
                     }
-                    IconButton(onClick = { showSubtitleDialog = true }) {
+                    IconButton(
+                        onClick = {
+                            refreshTrackLists(exoPlayer.currentTracks)
+                            showSubtitleDialog = true
+                        },
+                        modifier = Modifier.size(38.dp)
+                    ) {
                         Icon(
                             Icons.Outlined.Subtitles,
                             contentDescription = "Subtitles",
-                            tint = if (!subtitlesDisabled && subtitleTracks.any { it.selected }) palette.accent else Color.White
+                            tint = if (!subtitlesDisabled && subtitleTracks.any { it.selected }) palette.accent else Color.White,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
-                    IconButton(onClick = { showSpeedDialog = true }) {
+                    IconButton(onClick = { showSpeedDialog = true }, modifier = Modifier.size(38.dp)) {
                         Icon(
                             Icons.Outlined.Speed,
                             contentDescription = "Speed",
-                            tint = if (playbackSpeed != 1.0f) palette.accent else Color.White
+                            tint = if (playbackSpeed != 1.0f) palette.accent else Color.White,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
-                    IconButton(onClick = {
-                        val all = PlayerAspectMode.entries
-                        aspectMode = all[(aspectMode.ordinal + 1) % all.size]
-                        onToast("Aspect: ${aspectMode.label}")
-                        controlsHideTick++
-                    }) {
-                        Icon(Icons.Outlined.AspectRatio, contentDescription = "Aspect ratio", tint = Color.White)
+                    IconButton(onClick = { showAspectDialog = true }, modifier = Modifier.size(38.dp)) {
+                        Icon(
+                            Icons.Outlined.AspectRatio,
+                            contentDescription = "Aspect ratio & zoom",
+                            tint = if (aspectMode != PlayerAspectMode.FIT || abs(videoZoom - 1.0f) > 0.02f) palette.accent else Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
-                    IconButton(onClick = toggleOrientation) {
-                        Icon(Icons.Outlined.ScreenRotation, contentDescription = "Rotate", tint = Color.White)
+                    IconButton(onClick = toggleOrientation, modifier = Modifier.size(38.dp)) {
+                        Icon(Icons.Outlined.ScreenRotation, contentDescription = "Rotate", tint = Color.White, modifier = Modifier.size(20.dp))
                     }
-                    IconButton(onClick = {
-                        exoPlayer.pause()
-                        val opened = VideoPlaybackHelper.openExternal(context, target)
-                        if (!opened) onToast("No external player installed.")
-                    }) {
-                        Icon(Icons.Outlined.OpenInNew, contentDescription = "External player", tint = Color.White.copy(alpha = 0.8f))
+                    IconButton(
+                        onClick = {
+                            exoPlayer.pause()
+                            val opened = VideoPlaybackHelper.openExternal(context, target)
+                            if (!opened) onToast("No external player installed.")
+                        },
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(Icons.Outlined.OpenInNew, contentDescription = "External player", tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(20.dp))
+                    }
+                }
+
+                // Quick Reset Zoom pill when zoomed in/out
+                if (abs(videoZoom - 1.0f) > 0.03f) {
+                    Surface(
+                        onClick = {
+                            setZoomAndClamp(1.0f, showOsd = true)
+                            controlsHideTick++
+                        },
+                        shape = RoundedCornerShape(99.dp),
+                        color = Color(0xCC070A11),
+                        border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.8f)),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 58.dp)
+                    ) {
+                        Text(
+                            "ZOOM ${(videoZoom * 100f).roundToInt()}% • RESET",
+                            color = palette.accent,
+                            fontFamily = OrbitronFontFamily,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Black,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
                     }
                 }
 
@@ -1102,12 +1361,14 @@ fun VideoPlayerScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            "Swipe ◄► Seek • Left ▲▼ Brightness • Right ▲▼ Volume (200% Boost)",
+                            "Swipe ◄► Seek • Pinch Zoom • L:Bright • R:Vol (200%)",
                             color = Color.White.copy(alpha = 0.55f),
                             fontSize = 9.sp,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
+                        Spacer(Modifier.width(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 "${playbackSpeed}x",
@@ -1117,11 +1378,12 @@ fun VideoPlayerScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                aspectMode.label.uppercase(),
+                                "${aspectMode.label.uppercase().substringBefore(" ")} ${(videoZoom * 100f).roundToInt()}%",
                                 color = palette.accent2,
                                 fontFamily = OrbitronFontFamily,
                                 fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable { showAspectDialog = true }
                             )
                         }
                     }
@@ -1129,32 +1391,156 @@ fun VideoPlayerScreen(
             }
         }
 
-        // Audio Track Dialog
+        // Aspect Ratio & Zoom Dialog (Normal / Crop / Stretch + Zoom Slider 50%-300%)
+        if (showAspectDialog) {
+            AlertDialog(
+                onDismissRequest = { showAspectDialog = false },
+                containerColor = Color(0xFF0F141F),
+                titleContentColor = Color.White,
+                title = {
+                    Text(
+                        "Screen Size & Zoom",
+                        fontFamily = OrbitronFontFamily,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PlayerAspectMode.entries.forEach { mode ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (aspectMode == mode) palette.accent.copy(alpha = 0.14f) else Color.Transparent)
+                                    .clickable {
+                                        aspectMode = mode
+                                        setZoomAndClamp(1.0f, showOsd = false)
+                                        onToast("Screen: ${mode.label}")
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = aspectMode == mode,
+                                    onClick = null,
+                                    colors = RadioButtonDefaults.colors(selectedColor = palette.accent, unselectedColor = Color.Gray)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    Text(mode.label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    Text(mode.desc, color = Color.White.copy(alpha = 0.6f), fontSize = 10.sp)
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "ZOOM: ${(videoZoom * 100f).roundToInt()}%",
+                                color = palette.accent2,
+                                fontFamily = OrbitronFontFamily,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                "Reset 100%",
+                                color = palette.accent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable { setZoomAndClamp(1.0f, showOsd = true) }
+                            )
+                        }
+                        Slider(
+                            value = videoZoom,
+                            onValueChange = { setZoomAndClamp(it, showOsd = true) },
+                            valueRange = 0.5f..3.0f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = palette.accent,
+                                activeTrackColor = palette.accent,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+                            )
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { setZoomAndClamp(videoZoom - 0.1f, showOsd = true) },
+                                border = BorderStroke(1.dp, palette.border),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Outlined.ZoomOut, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("-10%", color = Color.White, fontSize = 11.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { setZoomAndClamp(videoZoom + 0.1f, showOsd = true) },
+                                border = BorderStroke(1.dp, palette.border),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Outlined.ZoomIn, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("+10%", color = Color.White, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showAspectDialog = false }) { Text("Done", color = palette.accent) }
+                }
+            )
+        }
+
+        // Audio Track Dialog (Multi-language Hindi / English / etc.)
         if (showAudioDialog) {
             AlertDialog(
                 onDismissRequest = { showAudioDialog = false },
                 containerColor = Color(0xFF0F141F),
                 titleContentColor = Color.White,
-                title = { Text("Audio Track", fontFamily = OrbitronFontFamily, fontSize = 15.sp, fontWeight = FontWeight.Black) },
+                title = {
+                    Text(
+                        "Audio Language (${audioTracks.size})",
+                        fontFamily = OrbitronFontFamily,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                },
                 text = {
-                    if (audioTracks.isEmpty()) {
-                        Text("No alternate audio tracks detected in this file.", color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
-                    } else {
-                        Column {
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                        if (audioTracks.isEmpty()) {
+                            Text(
+                                "No audio tracks detected in this file.",
+                                color = Color.White.copy(alpha = 0.8f),
+                                fontSize = 12.sp
+                            )
+                        } else {
                             audioTracks.forEach { opt ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (opt.selected) palette.accent.copy(alpha = 0.14f) else Color.Transparent)
                                         .clickable {
-                                            opt.group?.let { grp ->
-                                                trackSelector.parameters = trackSelector.buildUponParameters()
-                                                    .setOverrideForType(TrackSelectionOverride(grp.mediaTrackGroup, opt.trackIndex))
-                                                    .build()
-                                                onToast("Audio: ${opt.label}")
-                                            }
+                                            trackSelector.parameters = trackSelector.buildUponParameters()
+                                                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                                                .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                                                .setOverrideForType(TrackSelectionOverride(opt.group.mediaTrackGroup, opt.trackIndex))
+                                                .build()
+                                            onToast(
+                                                if (opt.supported) "Audio: ${opt.label}"
+                                                else "Selected ${opt.label} (if silent, use External Player)"
+                                            )
                                             showAudioDialog = false
                                         }
-                                        .padding(vertical = 8.dp),
+                                        .padding(horizontal = 6.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     RadioButton(
@@ -1163,7 +1549,16 @@ fun VideoPlayerScreen(
                                         colors = RadioButtonDefaults.colors(selectedColor = palette.accent, unselectedColor = Color.Gray)
                                     )
                                     Spacer(Modifier.width(8.dp))
-                                    Text(opt.label, color = Color.White, fontSize = 13.sp)
+                                    Column {
+                                        Text(opt.label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                        if (opt.subtitle.isNotBlank()) {
+                                            Text(
+                                                opt.subtitle,
+                                                color = if (opt.supported) Color.White.copy(alpha = 0.6f) else Color(0xFFFBBF24),
+                                                fontSize = 10.sp
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1183,13 +1578,17 @@ fun VideoPlayerScreen(
                 titleContentColor = Color.White,
                 title = { Text("Subtitles", fontFamily = OrbitronFontFamily, fontSize = 15.sp, fontWeight = FontWeight.Black) },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
                                     subtitlesDisabled = true
                                     trackSelector.parameters = trackSelector.buildUponParameters()
+                                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
                                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                                         .build()
                                     showSubtitleDialog = false
@@ -1212,13 +1611,12 @@ fun VideoPlayerScreen(
                                     .fillMaxWidth()
                                     .clickable {
                                         subtitlesDisabled = false
-                                        opt.group?.let { grp ->
-                                            trackSelector.parameters = trackSelector.buildUponParameters()
-                                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                                .setOverrideForType(TrackSelectionOverride(grp.mediaTrackGroup, opt.trackIndex))
-                                                .build()
-                                            onToast("Subtitle: ${opt.label}")
-                                        }
+                                        trackSelector.parameters = trackSelector.buildUponParameters()
+                                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                                            .setOverrideForType(TrackSelectionOverride(opt.group.mediaTrackGroup, opt.trackIndex))
+                                            .build()
+                                        onToast("Subtitle: ${opt.label}")
                                         showSubtitleDialog = false
                                     }
                                     .padding(vertical = 8.dp),
@@ -1230,7 +1628,12 @@ fun VideoPlayerScreen(
                                     colors = RadioButtonDefaults.colors(selectedColor = palette.accent, unselectedColor = Color.Gray)
                                 )
                                 Spacer(Modifier.width(8.dp))
-                                Text(opt.label, color = Color.White, fontSize = 13.sp)
+                                Column {
+                                    Text(opt.label, color = Color.White, fontSize = 13.sp)
+                                    if (opt.subtitle.isNotBlank()) {
+                                        Text(opt.subtitle, color = Color(0xFFFBBF24), fontSize = 10.sp)
+                                    }
+                                }
                             }
                         }
                         Spacer(Modifier.height(8.dp))

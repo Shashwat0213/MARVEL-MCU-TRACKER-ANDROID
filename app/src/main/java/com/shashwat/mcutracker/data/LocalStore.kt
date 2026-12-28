@@ -4,6 +4,12 @@ import android.content.Context
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
+enum class DownloadSaveLocation(val label: String, val desc: String) {
+    APP_ONLY("App Only", "Private app storage (fast, deleted if app uninstalled)"),
+    PHONE_STORAGE("Phone Storage", "Public Download/MCU Tracker folder (stays safe forever)"),
+    BOTH("Both", "Keep copy in App AND Phone Download/MCU Tracker")
+}
+
 class LocalStore(context: Context) {
     private val prefs = context.getSharedPreferences("mcu_tracker_prefs", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
@@ -34,6 +40,13 @@ class LocalStore(context: Context) {
     var notificationsEnabled: Boolean
         get() = prefs.getBoolean(KEY_NOTIFICATIONS_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_NOTIFICATIONS_ENABLED, value).apply()
+
+    var downloadSaveLocation: DownloadSaveLocation
+        get() {
+            val saved = prefs.getString(KEY_DOWNLOAD_LOCATION, DownloadSaveLocation.APP_ONLY.name)
+            return DownloadSaveLocation.entries.firstOrNull { it.name == saved } ?: DownloadSaveLocation.APP_ONLY
+        }
+        set(value) = prefs.edit().putString(KEY_DOWNLOAD_LOCATION, value.name).apply()
 
     var localOwnerUid: String
         get() = prefs.getString(KEY_OWNER_UID, "") ?: ""
@@ -102,6 +115,7 @@ class LocalStore(context: Context) {
         const val KEY_LIGHT_MODE = "light_mode"
         const val KEY_SOUND_ENABLED = "sound_enabled"
         const val KEY_NOTIFICATIONS_ENABLED = "notifications_enabled"
+        const val KEY_DOWNLOAD_LOCATION = "download_save_location"
         const val KEY_OWNER_UID = "local_owner_uid"
         const val KEY_SESSION = "auth_session"
         const val KEY_TRACKER = "tracker_state"

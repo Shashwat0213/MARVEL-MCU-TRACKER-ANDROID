@@ -1,6 +1,7 @@
 package com.shashwat.mcutracker.ui.screens
 
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -31,10 +32,12 @@ import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -48,6 +51,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,8 +67,10 @@ import com.shashwat.mcutracker.data.AppDownloadTask
 import com.shashwat.mcutracker.data.AppDownloader
 import com.shashwat.mcutracker.data.DownloadEntry
 import com.shashwat.mcutracker.data.DownloadMetrics
+import com.shashwat.mcutracker.data.DownloadSaveLocation
 import com.shashwat.mcutracker.data.DownloadTracker
 import com.shashwat.mcutracker.data.InstallResult
+import com.shashwat.mcutracker.data.LocalStore
 import com.shashwat.mcutracker.data.UpdateChecker
 import com.shashwat.mcutracker.data.VideoPlaybackHelper
 import com.shashwat.mcutracker.data.VideoPlayerTarget
@@ -72,15 +78,16 @@ import com.shashwat.mcutracker.ui.components.StatusPill
 import com.shashwat.mcutracker.ui.theme.LocalHeroPalette
 import com.shashwat.mcutracker.ui.theme.OrbitronFontFamily
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 
 /**
  * High-speed native Downloads Manager featuring:
  * - Multi-connection (up to 4x) live speed (MB/s) & ETA
- * - Real Pause / Resume / Retry / Cancel controls
+ * - Save Location selector: App Only / Phone Storage (Download/MCU Tracker) / Both
+ * - Real Pause / Resume / Retry / Cancel controls & one-tap "Save to Phone" export
  * - Built-in MX Player-style "Play in App" button for completed videos (+ External fallback)
- * - Local video picker icon to play any movie saved on phone inside the built-in player
- * - Install button for OTA APK updates & compatibility section for DownloadManager files
+ * - Local video picker icon (with real display name lookup)
  */
 @Composable
 fun DownloadsScreen(
@@ -90,15 +97,26 @@ fun DownloadsScreen(
 ) {
     val palette = LocalHeroPalette.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val localStore = remember(context) { LocalStore(context) }
+
+    var saveLocation by remember { mutableStateOf(localStore.downloadSaveLocation) }
+    var exportingTaskId by remember { mutableStateOf<String?>(null) }
 
     val localVideoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
-            val name = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "Local Video" } ?: "Local Video"
+            val realName = runCatching {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+                ?: uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')?.ifBlank { "Local Video" }
+                ?: "Local Video"
             onPlayVideo(
                 VideoPlayerTarget(
-                    title = name,
+                    title = realName,
                     uriString = uri.toString(),
                     mimeType = context.contentResolver.getType(uri) ?: "video/*"
                 )
@@ -140,7 +158,7 @@ fun DownloadsScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -183,6 +201,53 @@ fun DownloadsScreen(
                 }
             }
         }
+
+        // Quick Download Location Selector (App Only / Phone Storage / Both)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "SAVE TO:",
+                    color = palette.muted,
+                    fontFamily = OrbitronFontFamily,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                DownloadSaveLocation.entries.forEach { loc ->
+                    val selected = loc == saveLocation
+                    Surface(
+                        onClick = {
+                            saveLocation = loc
+                            localStore.downloadSaveLocation = loc
+                            onToast("Future downloads → ${loc.label}")
+                        },
+                        shape = RoundedCornerShape(99.dp),
+                        color = if (selected) palette.glow else palette.card,
+                        border = BorderStroke(if (selected) 1.5.dp else 1.dp, if (selected) palette.accent else palette.border),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            loc.label,
+                            color = if (selected) palette.accent2 else palette.muted,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
 
         if (!hasAny) {
             Box(
@@ -269,14 +334,16 @@ fun DownloadsScreen(
                     }
                     items(finishedAppTasks, key = { "app_${it.id}" }) { task ->
                         val file = remember(task.savePath) { File(task.savePath) }
+                        val hasLocal = file.exists()
+                        val hasPublic = task.publicUri.isNotBlank()
                         val actualSize = remember(task.savePath, task.downloadedBytes) {
-                            if (file.exists()) file.length() else task.downloadedBytes
+                            if (hasLocal) file.length() else task.downloadedBytes
                         }
                         val isVideo = remember(task.fileName, task.mimeType, task.savePath, actualSize, task.isAppUpdate) {
                             !task.isAppUpdate && VideoPlaybackHelper.isPlayableDownload(
                                 fileName = task.fileName,
                                 mimeType = task.mimeType,
-                                localFilePath = task.savePath,
+                                localFilePath = if (hasLocal) task.savePath else "",
                                 sizeBytes = actualSize
                             )
                         }
@@ -284,10 +351,26 @@ fun DownloadsScreen(
                             task = task,
                             metric = null,
                             isVideo = isVideo,
+                            isExporting = exportingTaskId == task.id,
                             onPause = {},
                             onResume = {
                                 AppDownloader.retry(context, task.id)
                                 onToast("Retrying ${task.title}")
+                            },
+                            onSaveToPhone = {
+                                if (exportingTaskId == null) {
+                                    exportingTaskId = task.id
+                                    onToast("Saving ${task.title} to Phone Downloads…")
+                                    scope.launch {
+                                        val ok = AppDownloader.exportExistingToPhone(context, task.id)
+                                        exportingTaskId = null
+                                        if (ok) {
+                                            onToast("Saved to Download/MCU Tracker!")
+                                        } else {
+                                            onToast("Could not save to Phone Storage (check free space).")
+                                        }
+                                    }
+                                }
                             },
                             onOpen = {
                                 if (task.isAppUpdate) {
@@ -296,14 +379,18 @@ fun DownloadsScreen(
                                         InstallResult.NEEDS_PERMISSION -> onToast("Allow 'Install unknown apps', then tap Install APK again.")
                                         InstallResult.FAILED -> onToast("APK file not found.")
                                     }
-                                } else if (isVideo && file.exists()) {
-                                    val resolvedMime = VideoPlaybackHelper.resolveVideoMimeType(task.fileName, task.mimeType, task.savePath)
+                                } else if (isVideo && (hasLocal || hasPublic)) {
+                                    val resolvedMime = VideoPlaybackHelper.resolveVideoMimeType(
+                                        task.fileName,
+                                        task.mimeType,
+                                        if (hasLocal) task.savePath else ""
+                                    )
                                     onPlayVideo(
                                         VideoPlayerTarget(
                                             title = task.title,
-                                            uriString = Uri.fromFile(file).toString(),
+                                            uriString = if (hasLocal) Uri.fromFile(file).toString() else task.publicUri,
                                             mimeType = resolvedMime,
-                                            localFilePath = task.savePath
+                                            localFilePath = if (hasLocal) task.savePath else ""
                                         )
                                     )
                                 } else {
@@ -316,8 +403,13 @@ fun DownloadsScreen(
                                 if (!opened) onToast("No external player installed or file missing.")
                             },
                             onRemove = {
+                                val msg = if (task.savedToPhone && !task.keptInApp) {
+                                    "Removed from list (copy stays in Download/MCU Tracker)"
+                                } else {
+                                    "Removed from list"
+                                }
                                 AppDownloader.cancelAndRemove(context, task.id, deleteCompletedFile = false)
-                                onToast("Removed from list")
+                                onToast(msg)
                             }
                         )
                     }
@@ -382,8 +474,10 @@ private fun AppDownloadCard(
     task: AppDownloadTask,
     metric: DownloadMetrics?,
     isVideo: Boolean = false,
+    isExporting: Boolean = false,
     onPause: () -> Unit,
     onResume: () -> Unit,
+    onSaveToPhone: () -> Unit = {},
     onOpen: () -> Unit,
     onOpenExternal: () -> Unit = {},
     onRemove: () -> Unit
@@ -441,7 +535,14 @@ private fun AppDownloadCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         StatusPill(task.statusLabel.uppercase(), pillBg, pillFg)
-                        if (task.supportsRanges && (task.isActive || task.isPaused)) {
+                        if (task.isCompleted && !task.isAppUpdate) {
+                            val storageBadge = when {
+                                task.savedToPhone && task.keptInApp -> "APP + PHONE"
+                                task.savedToPhone -> "PHONE"
+                                else -> "APP"
+                            }
+                            StatusPill(storageBadge, Color(0x200EA5E9), Color(0xFF38BDF8))
+                        } else if (task.supportsRanges && (task.isActive || task.isPaused)) {
                             StatusPill("RESUMABLE", Color(0x2010B981), Color(0xFF34D399))
                         }
                     }
@@ -567,7 +668,7 @@ private fun AppDownloadCard(
                 if (isVideo) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Button(
@@ -580,15 +681,38 @@ private fun AppDownloadCard(
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(Icons.Outlined.PlayArrow, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text(
-                                "Play in App (${com.shashwat.mcutracker.data.formatBytes(task.downloadedBytes.coerceAtLeast(0L))})",
+                                "Play (${com.shashwat.mcutracker.data.formatBytes(task.downloadedBytes.coerceAtLeast(0L))})",
                                 fontFamily = OrbitronFontFamily,
-                                fontSize = 11.sp,
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.Black,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                        if (!task.savedToPhone && task.keptInApp) {
+                            OutlinedButton(
+                                onClick = { if (!isExporting) onSaveToPhone() },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.6f)),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                            ) {
+                                if (isExporting) {
+                                    CircularProgressIndicator(
+                                        color = palette.accent,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Outlined.SaveAlt,
+                                        contentDescription = "Save to Phone Downloads",
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                         }
                         OutlinedButton(
                             onClick = onOpenExternal,

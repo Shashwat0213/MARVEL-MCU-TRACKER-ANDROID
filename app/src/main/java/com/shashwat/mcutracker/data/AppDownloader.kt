@@ -1,9 +1,13 @@
 package com.shashwat.mcutracker.data
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import android.webkit.URLUtil
 import androidx.compose.runtime.Immutable
@@ -21,6 +25,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -31,6 +36,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
@@ -63,6 +70,9 @@ data class AppDownloadTask(
     val referer: String = "",
     val savePath: String,
     val tempPath: String,
+    val publicUri: String = "",
+    val savedToPhone: Boolean = false,
+    val keptInApp: Boolean = true,
     val totalBytes: Long = -1L,
     val downloadedBytes: Long = 0L,
     val supportsRanges: Boolean = false,
@@ -371,17 +381,22 @@ object AppDownloader {
     }
 
     fun openFile(context: Context, task: AppDownloadTask): Boolean {
-        val file = File(task.savePath)
-        if (!file.exists()) return false
+        val localFile = File(task.savePath)
+        val hasLocal = localFile.exists()
+        val hasPublic = task.publicUri.isNotBlank()
+        if (!hasLocal && !hasPublic) return false
+
+        val size = if (hasLocal) localFile.length() else task.downloadedBytes
+        val effectiveMime = if (!task.isAppUpdate &&
+            VideoPlaybackHelper.isPlayableDownload(task.fileName, task.mimeType, if (hasLocal) task.savePath else "", size)
+        ) {
+            VideoPlaybackHelper.resolveVideoMimeType(task.fileName, task.mimeType, if (hasLocal) task.savePath else "")
+        } else {
+            task.mimeType.ifBlank { "*/*" }
+        }
+
         return runCatching {
-            val uri = getFileUri(context, file)
-            val effectiveMime = if (!task.isAppUpdate &&
-                VideoPlaybackHelper.isPlayableDownload(task.fileName, task.mimeType, task.savePath, file.length())
-            ) {
-                VideoPlaybackHelper.resolveVideoMimeType(task.fileName, task.mimeType, task.savePath)
-            } else {
-                task.mimeType.ifBlank { "*/*" }
-            }
+            val uri = if (hasPublic) Uri.parse(task.publicUri) else getFileUri(context, localFile)
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, effectiveMime)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -389,6 +404,105 @@ object AppDownloader {
             context.startActivity(intent)
             true
         }.getOrDefault(false)
+    }
+
+    /**
+     * Copies an already-completed in-app movie/file to public Internal Storage/Download/MCU Tracker/.
+     * Returns true if exported cleanly.
+     */
+    suspend fun exportExistingToPhone(context: Context, taskId: String): Boolean = withContext(Dispatchers.IO) {
+        init(context)
+        val task = getTask(taskId) ?: return@withContext false
+        if (!task.isCompleted || task.savedToPhone) return@withContext task.savedToPhone
+        val file = File(task.savePath)
+        if (!file.exists()) return@withContext false
+
+        val mime = if (VideoPlaybackHelper.isPlayableDownload(task.fileName, task.mimeType, task.savePath, file.length())) {
+            VideoPlaybackHelper.resolveVideoMimeType(task.fileName, task.mimeType, task.savePath)
+        } else {
+            task.mimeType
+        }
+        val exportedUri = exportToPublicDownloads(context, file, task.fileName, mime) ?: return@withContext false
+        updateTask(taskId, persist = true) {
+            it.copy(
+                publicUri = exportedUri.toString(),
+                savedToPhone = true,
+                keptInApp = true,
+                mimeType = mime
+            )
+        }
+        true
+    }
+
+    private fun exportToPublicDownloads(
+        context: Context,
+        sourceFile: File,
+        displayName: String,
+        mimeType: String
+    ): Uri? {
+        if (!sourceFile.exists() || !sourceFile.isFile) return null
+        val safeMime = mimeType.ifBlank { "application/octet-stream" }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val resolver = context.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, displayName)
+                    put(MediaStore.Downloads.MIME_TYPE, safeMime)
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/MCU Tracker")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: return@runCatching null
+                try {
+                    resolver.openOutputStream(itemUri)?.use { out ->
+                        FileInputStream(sourceFile).use { input ->
+                            val buf = ByteArray(128 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n == -1) break
+                                out.write(buf, 0, n)
+                            }
+                            out.flush()
+                        }
+                    } ?: throw RuntimeException("Could not open MediaStore stream")
+                    val doneValues = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                    resolver.update(itemUri, doneValues, null, null)
+                    itemUri
+                } catch (e: Exception) {
+                    runCatching { resolver.delete(itemUri, null, null) }
+                    throw e
+                }
+            }.getOrNull()
+        } else {
+            runCatching {
+                @Suppress("DEPRECATION")
+                val pubDir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    "MCU Tracker"
+                )
+                if (!pubDir.exists()) pubDir.mkdirs()
+                val unique = makeUniqueFileName(pubDir, displayName)
+                val dest = File(pubDir, unique)
+                FileInputStream(sourceFile).use { input ->
+                    FileOutputStream(dest).use { out ->
+                        val buf = ByteArray(128 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n == -1) break
+                            out.write(buf, 0, n)
+                        }
+                        out.flush()
+                    }
+                }
+                MediaScannerConnection.scanFile(
+                    context,
+                    arrayOf(dest.absolutePath),
+                    arrayOf(safeMime),
+                    null
+                )
+                getFileUri(context, dest)
+            }.getOrNull()
+        }
     }
 
     fun getFileUri(context: Context, file: File): Uri {
@@ -546,12 +660,44 @@ object AppDownloader {
         }
 
         val finalSize = finalFile.length()
+        val resolvedMime = if (!latest.isAppUpdate &&
+            VideoPlaybackHelper.isPlayableDownload(finalName, finalMime, finalFile.absolutePath, finalSize)
+        ) {
+            VideoPlaybackHelper.resolveVideoMimeType(finalName, finalMime, finalFile.absolutePath)
+        } else {
+            finalMime
+        }
+
+        // Apply user's Download Save Location preference (App Only / Phone Storage / Both)
+        var publicUriStr = ""
+        var savedToPhone = false
+        var keptInApp = true
+        if (!latest.isAppUpdate) {
+            val prefLocation = LocalStore(appContext).downloadSaveLocation
+            if (prefLocation == DownloadSaveLocation.PHONE_STORAGE || prefLocation == DownloadSaveLocation.BOTH) {
+                val exported = exportToPublicDownloads(appContext, finalFile, finalName, resolvedMime)
+                if (exported != null) {
+                    publicUriStr = exported.toString()
+                    savedToPhone = true
+                    if (prefLocation == DownloadSaveLocation.PHONE_STORAGE) {
+                        // Delete private copy only after public MediaStore export succeeded
+                        if (runCatching { finalFile.delete() }.getOrDefault(false)) {
+                            keptInApp = false
+                        }
+                    }
+                }
+            }
+        }
+
         updateTask(taskId) {
             it.copy(
                 fileName = finalName,
                 title = finalTitle,
                 savePath = finalFile.absolutePath,
-                mimeType = finalMime,
+                publicUri = publicUriStr,
+                savedToPhone = savedToPhone,
+                keptInApp = keptInApp,
+                mimeType = resolvedMime,
                 status = AppDownloadStatus.COMPLETED,
                 downloadedBytes = finalSize,
                 totalBytes = if (it.totalBytes > 0L) it.totalBytes else finalSize,
@@ -561,18 +707,18 @@ object AppDownloader {
         }
 
         val completed = getTask(taskId) ?: return
-        val fileUri = runCatching { getFileUri(appContext, finalFile) }.getOrNull()
+        val fileUri = if (publicUriStr.isNotBlank()) {
+            Uri.parse(publicUriStr)
+        } else {
+            runCatching { getFileUri(appContext, finalFile) }.getOrNull()
+        }
         val notifId = 20000 + (taskId.hashCode() and 0x7FFF)
         if (!completed.isAppUpdate) {
             NotificationHelper.showDownloadComplete(
                 context = appContext,
                 title = completed.title,
                 fileUri = fileUri,
-                mimeType = if (VideoPlaybackHelper.isPlayableDownload(completed.fileName, completed.mimeType, completed.savePath, finalSize)) {
-                    VideoPlaybackHelper.resolveVideoMimeType(completed.fileName, completed.mimeType, completed.savePath)
-                } else {
-                    completed.mimeType
-                },
+                mimeType = resolvedMime,
                 notificationId = notifId
             )
         }
@@ -734,6 +880,7 @@ object AppDownloader {
         val reporter = launch {
             var lastBytes = doneAtomic.get()
             var lastTime = System.currentTimeMillis()
+            var lastPersistTime = lastTime
             var smoothSpeed = 0.0
             while (isActive) {
                 kotlinx.coroutines.delay(450L)
@@ -746,8 +893,9 @@ object AppDownloader {
                 val remaining = if (tot > 0L) (tot - cur).coerceAtLeast(0L) else -1L
                 val eta = if (remaining >= 0L && smoothSpeed > 1024.0) (remaining / smoothSpeed).toLong() else -1L
 
+                val shouldPersist = (now - lastPersistTime >= 1500L || (tot > 0L && cur >= tot))
                 updateMetric(task.id, DownloadMetrics(smoothSpeed.toLong(), eta))
-                updateTask(task.id, persist = true) {
+                updateTask(task.id, persist = shouldPersist) {
                     it.copy(
                         downloadedBytes = cur,
                         totalBytes = tot,
@@ -755,6 +903,7 @@ object AppDownloader {
                         updatedAtMs = now
                     )
                 }
+                if (shouldPersist) lastPersistTime = now
                 lastBytes = cur
                 lastTime = now
             }
