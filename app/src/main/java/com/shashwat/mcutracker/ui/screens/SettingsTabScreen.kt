@@ -36,9 +36,11 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -328,6 +330,44 @@ fun SettingsTabScreen(
                         title = "Clear Cache",
                         subtitle = "Cached posters & web data: $cacheSizeText",
                         onClick = onClearCache
+                    )
+                    HorizontalDivider(color = palette.border.copy(alpha = 0.35f))
+                    val actionsContext = androidx.compose.ui.platform.LocalContext.current
+                    val storageScope = androidx.compose.runtime.rememberCoroutineScope()
+                    var appMovieBytes by remember { mutableLongStateOf(0L) }
+                    var orphanBytesInSettings by remember { mutableLongStateOf(0L) }
+                    var cleaningStorage by remember { mutableStateOf(false) }
+                    androidx.compose.runtime.LaunchedEffect(Unit) {
+                        appMovieBytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            com.shashwat.mcutracker.data.AppDownloader.getAppDownloadsDirSizeBytes(actionsContext)
+                        }
+                        orphanBytesInSettings = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            com.shashwat.mcutracker.data.AppDownloader.getOrphanedFilesInfo(actionsContext).second
+                        }
+                    }
+                    SettingsActionRow(
+                        icon = Icons.Outlined.DeleteOutline,
+                        title = if (cleaningStorage) "Cleaning App Storage…" else "Clean Unused App Downloads",
+                        subtitle = "Private movie data: ${com.shashwat.mcutracker.data.formatBytes(appMovieBytes)} • Unused leftover: ${com.shashwat.mcutracker.data.formatBytes(orphanBytesInSettings)}",
+                        onClick = {
+                            if (!cleaningStorage) {
+                                cleaningStorage = true
+                                storageScope.launch {
+                                    val freed = com.shashwat.mcutracker.data.AppDownloader.cleanOrphanedFiles(actionsContext)
+                                    appMovieBytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        com.shashwat.mcutracker.data.AppDownloader.getAppDownloadsDirSizeBytes(actionsContext)
+                                    }
+                                    orphanBytesInSettings = 0L
+                                    cleaningStorage = false
+                                    android.widget.Toast.makeText(
+                                        actionsContext,
+                                        if (freed > 0L) "Freed ${com.shashwat.mcutracker.data.formatBytes(freed)} from app storage!"
+                                        else "No unused leftover files found.",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        }
                     )
                     HorizontalDivider(color = palette.border.copy(alpha = 0.35f))
                     SettingsActionRow(

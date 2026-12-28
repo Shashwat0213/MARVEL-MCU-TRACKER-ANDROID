@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -44,11 +45,13 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -77,15 +80,17 @@ import com.shashwat.mcutracker.data.VideoPlayerTarget
 import com.shashwat.mcutracker.ui.components.StatusPill
 import com.shashwat.mcutracker.ui.theme.LocalHeroPalette
 import com.shashwat.mcutracker.ui.theme.OrbitronFontFamily
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
  * High-speed native Downloads Manager featuring:
  * - Multi-connection (up to 4x) live speed (MB/s) & ETA
  * - Save Location selector: App Only / Phone Storage (Download/MCU Tracker) / Both
- * - Real Pause / Resume / Retry / Cancel controls & one-tap "Save to Phone" export
+ * - Real storage deletion, Move-to-Phone (frees app space), and orphaned file cleanup banner
  * - Built-in MX Player-style "Play in App" button for completed videos (+ External fallback)
  * - Local video picker icon (with real display name lookup)
  */
@@ -102,6 +107,11 @@ fun DownloadsScreen(
 
     var saveLocation by remember { mutableStateOf(localStore.downloadSaveLocation) }
     var exportingTaskId by remember { mutableStateOf<String?>(null) }
+    var taskPendingDelete by remember { mutableStateOf<AppDownloadTask?>(null) }
+    var taskPendingExport by remember { mutableStateOf<AppDownloadTask?>(null) }
+    var orphanCount by remember { mutableIntStateOf(0) }
+    var orphanBytes by remember { mutableLongStateOf(0L) }
+    var cleaningOrphans by remember { mutableStateOf(false) }
 
     val localVideoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -249,6 +259,74 @@ fun DownloadsScreen(
         }
         Spacer(Modifier.height(6.dp))
 
+        // Scan for orphaned leftover files in private app storage (e.g. from pre-v1.5.1 deletes)
+        LaunchedEffect(appTasks, refreshKey) {
+            val (cnt, bytes) = withContext(Dispatchers.IO) {
+                AppDownloader.getOrphanedFilesInfo(context)
+            }
+            orphanCount = cnt
+            orphanBytes = bytes
+        }
+
+        if (orphanBytes > 1024L * 1024L) { // Show banner when >= 1 MB leftover
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0x22F59E0B),
+                border = BorderStroke(1.dp, Color(0x66F59E0B)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            "${com.shashwat.mcutracker.data.formatBytes(orphanBytes)} unused leftover files",
+                            color = Color(0xFFFBBF24),
+                            fontFamily = OrbitronFontFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            "$orphanCount old file(s) stuck in app storage (Phone copies stay safe)",
+                            color = palette.muted,
+                            fontSize = 10.sp
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            if (!cleaningOrphans) {
+                                cleaningOrphans = true
+                                scope.launch {
+                                    val freed = AppDownloader.cleanOrphanedFiles(context)
+                                    cleaningOrphans = false
+                                    orphanCount = 0
+                                    orphanBytes = 0L
+                                    onToast("Freed ${com.shashwat.mcutracker.data.formatBytes(freed)} from app storage!")
+                                    refreshKey++
+                                }
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B), contentColor = Color(0xFF0B0E14)),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            if (cleaningOrphans) "Cleaning…" else "Clean Now",
+                            fontFamily = OrbitronFontFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                    }
+                }
+            }
+        }
+
         if (!hasAny) {
             Box(
                 modifier = Modifier
@@ -359,17 +437,7 @@ fun DownloadsScreen(
                             },
                             onSaveToPhone = {
                                 if (exportingTaskId == null) {
-                                    exportingTaskId = task.id
-                                    onToast("Saving ${task.title} to Phone Downloads…")
-                                    scope.launch {
-                                        val ok = AppDownloader.exportExistingToPhone(context, task.id)
-                                        exportingTaskId = null
-                                        if (ok) {
-                                            onToast("Saved to Download/MCU Tracker!")
-                                        } else {
-                                            onToast("Could not save to Phone Storage (check free space).")
-                                        }
-                                    }
+                                    taskPendingExport = task
                                 }
                             },
                             onOpen = {
@@ -403,13 +471,7 @@ fun DownloadsScreen(
                                 if (!opened) onToast("No external player installed or file missing.")
                             },
                             onRemove = {
-                                val msg = if (task.savedToPhone && !task.keptInApp) {
-                                    "Removed from list (copy stays in Download/MCU Tracker)"
-                                } else {
-                                    "Removed from list"
-                                }
-                                AppDownloader.cancelAndRemove(context, task.id, deleteCompletedFile = false)
-                                onToast(msg)
+                                taskPendingDelete = task
                             }
                         )
                     }
@@ -466,6 +528,176 @@ fun DownloadsScreen(
                 }
             }
         }
+    }
+
+    // Delete Confirmation Dialog — ensures app storage is ACTUALLY freed!
+    taskPendingDelete?.let { target ->
+        val sizeStr = com.shashwat.mcutracker.data.formatBytes(target.downloadedBytes.coerceAtLeast(0L))
+        AlertDialog(
+            onDismissRequest = { taskPendingDelete = null },
+            containerColor = palette.card,
+            titleContentColor = palette.text,
+            title = {
+                Text(
+                    "Delete Download?",
+                    fontFamily = OrbitronFontFamily,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Black
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        target.title,
+                        color = palette.text,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    val msg = when {
+                        target.savedToPhone && target.keptInApp ->
+                            "This movie ($sizeStr) is saved in BOTH App storage and Phone Downloads. What do you want to delete?"
+                        target.savedToPhone ->
+                            "This movie is saved in Phone Downloads/MCU Tracker. Remove only from list or delete the phone file too?"
+                        else ->
+                            "This will permanently delete the file ($sizeStr) from app storage and free up space."
+                    }
+                    Text(msg, color = palette.muted, fontSize = 11.sp, lineHeight = 16.sp)
+                    Spacer(Modifier.height(4.dp))
+                    if (target.savedToPhone && target.keptInApp) {
+                        Button(
+                            onClick = {
+                                AppDownloader.deleteAppCopyOnly(context, target.id)
+                                taskPendingDelete = null
+                                onToast("Freed $sizeStr from app storage! Phone copy stays safe.")
+                                refreshKey++
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color(0xFF05070D)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Delete App Copy Only (Free $sizeStr)", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                        Button(
+                            onClick = {
+                                AppDownloader.cancelAndRemove(context, target.id, deleteCompletedFile = true, deletePublicFile = true)
+                                taskPendingDelete = null
+                                onToast("Deleted from App & Phone Downloads")
+                                refreshKey++
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF3D00), contentColor = Color.White),
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Delete Both Copies", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                    } else if (target.savedToPhone) {
+                        Button(
+                            onClick = {
+                                AppDownloader.cancelAndRemove(context, target.id, deleteCompletedFile = true, deletePublicFile = false)
+                                taskPendingDelete = null
+                                onToast("Removed from list (file stays in Download/MCU Tracker)")
+                                refreshKey++
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color(0xFF05070D)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Remove from List Only", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                        Button(
+                            onClick = {
+                                AppDownloader.cancelAndRemove(context, target.id, deleteCompletedFile = true, deletePublicFile = true)
+                                taskPendingDelete = null
+                                onToast("Deleted movie from Phone Downloads")
+                                refreshKey++
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF3D00), contentColor = Color.White),
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Also Delete from Phone ($sizeStr)", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                    } else {
+                        Button(
+                            onClick = {
+                                AppDownloader.cancelAndRemove(context, target.id, deleteCompletedFile = true, deletePublicFile = false)
+                                taskPendingDelete = null
+                                onToast("Deleted! Freed $sizeStr from app storage.")
+                                refreshKey++
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF3D00), contentColor = Color.White),
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Delete File (Free $sizeStr)", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { taskPendingDelete = null }) { Text("Cancel", color = palette.muted) }
+            }
+        )
+    }
+
+    // Export Dialog — Move to Phone (Free App Space) vs Keep in Both
+    taskPendingExport?.let { target ->
+        val sizeStr = com.shashwat.mcutracker.data.formatBytes(target.downloadedBytes.coerceAtLeast(0L))
+        AlertDialog(
+            onDismissRequest = { taskPendingExport = null },
+            containerColor = palette.card,
+            titleContentColor = palette.text,
+            title = {
+                Text(
+                    "Save to Phone Storage",
+                    fontFamily = OrbitronFontFamily,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Black
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Export '${target.title}' ($sizeStr) to Internal Storage / Download / MCU Tracker.",
+                        color = palette.muted,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp
+                    )
+                    Button(
+                        onClick = {
+                            val id = target.id
+                            val title = target.title
+                            taskPendingExport = null
+                            exportingTaskId = id
+                            onToast("Moving $title to Phone Downloads…")
+                            scope.launch {
+                                val ok = AppDownloader.exportExistingToPhone(context, id, moveInsteadOfCopy = true)
+                                exportingTaskId = null
+                                if (ok) {
+                                    onToast("Moved to Download/MCU Tracker! Freed $sizeStr from app.")
+                                } else {
+                                    onToast("Could not move to Phone Storage (check free space).")
+                                }
+                                refreshKey++
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981), contentColor = Color.White),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Move to Phone (Free App Space)", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                    OutlinedButton(
+                        onClick = {
+                            val id = target.id
+                            val title = target.title
+                            taskPendingExport = null
+                            exportingTaskId = id
+                            onToast("Copying $title to Phone Downloads…")
+                            scope.launch {
+                                val ok = AppDownloader.exportExistingToPhone(context, id, moveInsteadOfCopy = false)
+                                exportingTaskId = null
+                                if (ok) {
+                                    onToast("Saved copy in Download/MCU Tracker & App!")
+                                } else {
+                                    onToast("Could not copy to Phone Storage (check free space).")
+                                }
+                                refreshKey++
+                            }
+                        },
+                        border = BorderStroke(1.dp, palette.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Copy (Keep in Both)", color = palette.text, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { taskPendingExport = null }) { Text("Cancel", color = palette.muted) }
+            }
+        )
     }
 }
 

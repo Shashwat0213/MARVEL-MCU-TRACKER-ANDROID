@@ -356,7 +356,12 @@ object AppDownloader {
 
     fun retry(context: Context, taskId: String) = resume(context, taskId)
 
-    fun cancelAndRemove(context: Context, taskId: String, deleteCompletedFile: Boolean = false) {
+    fun cancelAndRemove(
+        context: Context,
+        taskId: String,
+        deleteCompletedFile: Boolean = true,
+        deletePublicFile: Boolean = false
+    ) {
         init(context)
         val job = activeJobs.remove(taskId)
         cancelCalls(taskId)
@@ -376,8 +381,105 @@ object AppDownloader {
             if (deleteCompletedFile || !removed.isCompleted) {
                 runCatching { File(removed.savePath).delete() }
             }
+            if (deletePublicFile && removed.publicUri.isNotBlank()) {
+                runCatching {
+                    context.contentResolver.delete(Uri.parse(removed.publicUri), null, null)
+                }
+            }
         }
         DownloadService.notifyStateChanged(appContext)
+    }
+
+    /**
+     * Deletes ONLY the duplicate internal app copy for a movie already saved in Phone Downloads.
+     * Public Download/MCU Tracker copy remains completely safe.
+     */
+    fun deleteAppCopyOnly(context: Context, taskId: String): Boolean {
+        init(context)
+        val task = getTask(taskId) ?: return false
+        if (!task.savedToPhone) return false
+        val file = File(task.savePath)
+        val deleted = if (file.exists()) runCatching { file.delete() }.getOrDefault(false) else true
+        if (deleted) {
+            updateTask(taskId, persist = true) { it.copy(keptInApp = false) }
+        }
+        return deleted
+    }
+
+    /**
+     * Total bytes currently stored inside the app's private Downloads folders.
+     */
+    fun getAppDownloadsDirSizeBytes(context: Context): Long {
+        val dirs = listOfNotNull(
+            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
+            File(context.filesDir, "downloads")
+        )
+        return dirs.filter { it.exists() }.sumOf { dir ->
+            dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        }
+    }
+
+    /**
+     * Finds leftover/orphaned files in app private Downloads folders that aren't referenced by any
+     * active, paused, or completed task (e.g. old deleted movies from before v1.5.1).
+     */
+    fun getOrphanedFilesInfo(context: Context): Pair<Int, Long> {
+        init(context)
+        val referencedPaths = _tasks.value.flatMap { task ->
+            listOfNotNull(
+                task.savePath.takeIf { it.isNotBlank() && (task.keptInApp || !task.isCompleted) }?.let { runCatching { File(it).canonicalPath }.getOrNull() },
+                task.tempPath.takeIf { it.isNotBlank() && !task.isCompleted }?.let { runCatching { File(it).canonicalPath }.getOrNull() }
+            )
+        }.toSet()
+
+        val dirs = listOfNotNull(
+            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
+            File(context.filesDir, "downloads")
+        )
+        var count = 0
+        var total = 0L
+        dirs.filter { it.exists() }.forEach { dir ->
+            dir.walkTopDown().filter { it.isFile }.forEach { f ->
+                val canon = runCatching { f.canonicalPath }.getOrNull() ?: f.absolutePath
+                if (canon !in referencedPaths) {
+                    count++
+                    total += f.length()
+                }
+            }
+        }
+        return count to total
+    }
+
+    /**
+     * Safely deletes all orphaned files not referenced by any current download task.
+     * Never touches Phone Storage (Download/MCU Tracker) or active downloads.
+     */
+    suspend fun cleanOrphanedFiles(context: Context): Long = withContext(Dispatchers.IO) {
+        init(context)
+        val referencedPaths = _tasks.value.flatMap { task ->
+            listOfNotNull(
+                task.savePath.takeIf { it.isNotBlank() && (task.keptInApp || !task.isCompleted) }?.let { runCatching { File(it).canonicalPath }.getOrNull() },
+                task.tempPath.takeIf { it.isNotBlank() && !task.isCompleted }?.let { runCatching { File(it).canonicalPath }.getOrNull() }
+            )
+        }.toSet()
+
+        val dirs = listOfNotNull(
+            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
+            File(context.filesDir, "downloads")
+        )
+        var freed = 0L
+        dirs.filter { it.exists() }.forEach { dir ->
+            dir.walkTopDown().filter { it.isFile }.forEach { f ->
+                val canon = runCatching { f.canonicalPath }.getOrNull() ?: f.absolutePath
+                if (canon !in referencedPaths) {
+                    val size = f.length()
+                    if (runCatching { f.delete() }.getOrDefault(false)) {
+                        freed += size
+                    }
+                }
+            }
+        }
+        freed
     }
 
     fun openFile(context: Context, task: AppDownloadTask): Boolean {
@@ -407,13 +509,23 @@ object AppDownloader {
     }
 
     /**
-     * Copies an already-completed in-app movie/file to public Internal Storage/Download/MCU Tracker/.
-     * Returns true if exported cleanly.
+     * Exports an already-completed in-app movie/file to public Internal Storage/Download/MCU Tracker/.
+     * When moveInsteadOfCopy == true, deletes the duplicate internal app copy right after verifying export!
      */
-    suspend fun exportExistingToPhone(context: Context, taskId: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun exportExistingToPhone(
+        context: Context,
+        taskId: String,
+        moveInsteadOfCopy: Boolean = true
+    ): Boolean = withContext(Dispatchers.IO) {
         init(context)
         val task = getTask(taskId) ?: return@withContext false
-        if (!task.isCompleted || task.savedToPhone) return@withContext task.savedToPhone
+        if (!task.isCompleted) return@withContext false
+        if (task.savedToPhone) {
+            if (moveInsteadOfCopy && task.keptInApp) {
+                deleteAppCopyOnly(context, taskId)
+            }
+            return@withContext true
+        }
         val file = File(task.savePath)
         if (!file.exists()) return@withContext false
 
@@ -423,11 +535,16 @@ object AppDownloader {
             task.mimeType
         }
         val exportedUri = exportToPublicDownloads(context, file, task.fileName, mime) ?: return@withContext false
+        val deletedInternal = if (moveInsteadOfCopy) {
+            runCatching { file.delete() }.getOrDefault(false)
+        } else {
+            false
+        }
         updateTask(taskId, persist = true) {
             it.copy(
                 publicUri = exportedUri.toString(),
                 savedToPhone = true,
-                keptInApp = true,
+                keptInApp = !deletedInternal,
                 mimeType = mime
             )
         }
