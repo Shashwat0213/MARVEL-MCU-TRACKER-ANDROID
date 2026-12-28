@@ -1,12 +1,16 @@
 package com.shashwat.mcutracker.data
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
@@ -16,28 +20,55 @@ import kotlinx.coroutines.tasks.await
 /**
  * Native Android Google Sign-In using Credential Manager + Firebase Auth SDK
  * (never uses WebView OAuth). Same Firebase project = same UID & data as website.
+ *
+ * Uses GetSignInWithGoogleOption (explicit Google account picker bottom sheet)
+ * with GetGoogleIdOption fallback so Credential Manager doesn't spuriously fail
+ * with NoCredentialException on devices with authorized/existing accounts.
  */
 object GoogleSignInHelper {
     suspend fun signInWithGoogle(context: Context): FirebaseUser {
-        val credentialManager = CredentialManager.create(context)
-        val googleIdOption = GetGoogleIdOption.Builder()
-            .setFilterByAuthorizedAccounts(false)
-            .setServerClientId(AppConfig.GOOGLE_WEB_CLIENT_ID)
-            .setAutoSelectEnabled(false)
-            .build()
+        val activityContext = context.findActivity() ?: context
+        val credentialManager = CredentialManager.create(activityContext)
 
-        val request = GetCredentialRequest.Builder()
-            .addCredentialOption(googleIdOption)
+        val primaryRequest = GetCredentialRequest.Builder()
+            .addCredentialOption(
+                GetSignInWithGoogleOption.Builder(AppConfig.GOOGLE_WEB_CLIENT_ID).build()
+            )
             .build()
 
         val result = try {
-            credentialManager.getCredential(request = request, context = context)
+            credentialManager.getCredential(request = primaryRequest, context = activityContext)
         } catch (_: GetCredentialCancellationException) {
             throw IllegalStateException("Google sign-in cancelled.")
-        } catch (_: NoCredentialException) {
-            throw IllegalStateException(
-                "No Google credential available. Make sure SHA-1/SHA-256 is added in Firebase Console for mcutracker.com and a Google account is signed in on this device."
-            )
+        } catch (primaryErr: NoCredentialException) {
+            // Fallback to GetGoogleIdOption in case device handles it differently
+            val fallbackRequest = GetCredentialRequest.Builder()
+                .addCredentialOption(
+                    GetGoogleIdOption.Builder()
+                        .setFilterByAuthorizedAccounts(false)
+                        .setServerClientId(AppConfig.GOOGLE_WEB_CLIENT_ID)
+                        .setAutoSelectEnabled(false)
+                        .build()
+                )
+                .build()
+            try {
+                credentialManager.getCredential(request = fallbackRequest, context = activityContext)
+            } catch (_: GetCredentialCancellationException) {
+                throw IllegalStateException("Google sign-in cancelled.")
+            } catch (fallbackErr: GetCredentialException) {
+                val detail = fallbackErr.errorMessage?.toString()?.takeIf { it.isNotBlank() }
+                    ?: primaryErr.errorMessage?.toString()?.takeIf { it.isNotBlank() }
+                    ?: fallbackErr.message
+                throw IllegalStateException(
+                    buildString {
+                        append("Google sign-in failed: add this APK's SHA-1 & SHA-256 in Firebase Console for mcutracker.com and re-upload google-services.json.")
+                        if (!detail.isNullOrBlank()) append(" ($detail)")
+                    }
+                )
+            }
+        } catch (err: GetCredentialException) {
+            val detail = err.errorMessage?.toString()?.takeIf { it.isNotBlank() } ?: err.message ?: "Unknown error"
+            throw IllegalStateException("Google sign-in error: $detail")
         }
 
         val credential = result.credential
@@ -49,5 +80,11 @@ object GoogleSignInHelper {
         val firebaseCred = GoogleAuthProvider.getCredential(googleIdToken, null)
         val authResult = FirebaseAuth.getInstance().signInWithCredential(firebaseCred).await()
         return authResult.user ?: throw IllegalStateException("Firebase sign-in returned no user.")
+    }
+
+    private tailrec fun Context.findActivity(): Activity? = when (this) {
+        is Activity -> this
+        is ContextWrapper -> baseContext.findActivity()
+        else -> null
     }
 }
