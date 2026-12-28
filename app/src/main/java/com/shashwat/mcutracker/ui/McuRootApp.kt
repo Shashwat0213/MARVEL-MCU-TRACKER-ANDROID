@@ -22,10 +22,12 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -36,10 +38,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.imageLoader
+import com.shashwat.mcutracker.McuTrackerApp
+import com.shashwat.mcutracker.data.AppDownloader
+import com.shashwat.mcutracker.data.AppUpdateInfo
 import com.shashwat.mcutracker.data.DownloadTracker
 import com.shashwat.mcutracker.data.MainTab
 import com.shashwat.mcutracker.data.MainUiStateFilterHelper
+import com.shashwat.mcutracker.data.UpdateChecker
 import com.shashwat.mcutracker.ui.components.ArcSplashLoader
+import com.shashwat.mcutracker.ui.components.UpdateAvailableDialog
 import com.shashwat.mcutracker.ui.screens.AdminScreen
 import com.shashwat.mcutracker.ui.screens.AuthScreen
 import com.shashwat.mcutracker.ui.screens.DownloadsScreen
@@ -55,6 +62,7 @@ import com.shashwat.mcutracker.ui.theme.LocalHeroPalette
 import com.shashwat.mcutracker.ui.theme.McuTrackerTheme
 import com.shashwat.mcutracker.ui.theme.OrbitronFontFamily
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 
 @OptIn(coil.annotation.ExperimentalCoilApi::class)
@@ -67,8 +75,20 @@ fun McuRootApp(
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val app = remember(context) { context.applicationContext as McuTrackerApp }
+
     var showResetConfirm by remember { mutableStateOf(false) }
-    var activeDownloadCount by remember { mutableIntStateOf(0) }
+    var legacyActiveCount by remember { mutableIntStateOf(0) }
+    var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var autoUpdateChecked by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) { AppDownloader.init(context) }
+    val appTasks by AppDownloader.tasks.collectAsState()
+    val activeDownloadCount = remember(appTasks, legacyActiveCount) {
+        appTasks.count { it.isActive } + legacyActiveCount
+    }
 
     val filteredMovies = remember(
         state.movies,
@@ -84,13 +104,43 @@ fun McuRootApp(
         mutableStateOf(formatCacheSize(context.cacheDir))
     }
 
-    // Lightweight background check for active DownloadManager count (badge on Downloads tab)
+    // Silent OTA update check once after boot
+    LaunchedEffect(state.isBooting) {
+        if (!state.isBooting && !autoUpdateChecked && !state.isOffline) {
+            autoUpdateChecked = true
+            delay(1500L)
+            UpdateChecker.checkForUpdate(app.httpClient).onSuccess { info ->
+                if (info != null) availableUpdate = info
+            }
+        }
+    }
+
+    // Lightweight background check for legacy DownloadManager active count
     LaunchedEffect(state.isBooting, state.browserTarget) {
         if (state.isBooting) return@LaunchedEffect
         while (true) {
             val all = DownloadTracker.queryAll(context)
-            activeDownloadCount = all.count { it.isActive }
-            delay(if (activeDownloadCount > 0) 1500L else 5000L)
+            legacyActiveCount = all.count { it.isActive }
+            delay(if (legacyActiveCount > 0) 1500L else 6000L)
+        }
+    }
+
+    val triggerUpdateCheck: () -> Unit = {
+        if (!checkingUpdate) {
+            checkingUpdate = true
+            scope.launch {
+                val res = UpdateChecker.checkForUpdate(app.httpClient)
+                checkingUpdate = false
+                res.onSuccess { info ->
+                    if (info != null) {
+                        availableUpdate = info
+                    } else {
+                        vm.showToast("You're on the latest version (v${com.shashwat.mcutracker.BuildConfig.VERSION_NAME})!")
+                    }
+                }.onFailure { err ->
+                    vm.showToast(err.message ?: "Could not check for updates.")
+                }
+            }
         }
     }
 
@@ -113,6 +163,11 @@ fun McuRootApp(
                     initialTitle = browserTarget.title,
                     initialUrl = browserTarget.url,
                     onToast = vm::showToast,
+                    onOpenDownloads = {
+                        vm.closeBrowser()
+                        vm.closeMovie()
+                        vm.setTab(MainTab.DOWNLOADS)
+                    },
                     onClose = vm::closeBrowser
                 )
             }
@@ -239,8 +294,7 @@ fun McuRootApp(
                                 onToggleDropped = vm::toggleDropped
                             )
                             MainTab.DOWNLOADS -> DownloadsScreen(
-                                onToast = vm::showToast,
-                                onActiveCountChanged = { activeDownloadCount = it }
+                                onToast = vm::showToast
                             )
                             MainTab.SETTINGS -> SettingsTabScreen(
                                 state = state,
@@ -262,7 +316,9 @@ fun McuRootApp(
                                 },
                                 onOpenAdmin = vm::openAdmin,
                                 onOpenLogin = vm::openSignInFromGuest,
-                                onLogout = vm::signOut
+                                onLogout = vm::signOut,
+                                checkingUpdate = checkingUpdate,
+                                onCheckUpdates = triggerUpdateCheck
                             )
                         }
                     }
@@ -297,6 +353,14 @@ fun McuRootApp(
                             showResetConfirm = false
                         },
                         onDismiss = { showResetConfirm = false }
+                    )
+                }
+
+                availableUpdate?.let { info ->
+                    UpdateAvailableDialog(
+                        update = info,
+                        onToast = vm::showToast,
+                        onDismiss = { availableUpdate = null }
                     )
                 }
             }

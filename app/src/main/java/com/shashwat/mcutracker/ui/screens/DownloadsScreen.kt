@@ -24,16 +24,21 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,16 +54,25 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.shashwat.mcutracker.data.AppDownloadTask
+import com.shashwat.mcutracker.data.AppDownloader
 import com.shashwat.mcutracker.data.DownloadEntry
+import com.shashwat.mcutracker.data.DownloadMetrics
 import com.shashwat.mcutracker.data.DownloadTracker
+import com.shashwat.mcutracker.data.InstallResult
+import com.shashwat.mcutracker.data.UpdateChecker
 import com.shashwat.mcutracker.ui.components.StatusPill
 import com.shashwat.mcutracker.ui.theme.LocalHeroPalette
 import com.shashwat.mcutracker.ui.theme.OrbitronFontFamily
 import kotlinx.coroutines.delay
+import java.io.File
 
 /**
- * Native Android in-app Downloads Manager showing live progress bars, MB downloaded / total,
- * status badges, cancel/remove actions, and tap-to-open for completed files.
+ * High-speed native Downloads Manager featuring:
+ * - Multi-connection (up to 4x) live speed (MB/s) & ETA
+ * - Real Pause / Resume / Retry / Cancel controls
+ * - Tap-to-open for completed movies & Install button for OTA APK updates
+ * - Compatibility section for earlier Android DownloadManager files
  */
 @Composable
 fun DownloadsScreen(
@@ -67,21 +81,31 @@ fun DownloadsScreen(
 ) {
     val palette = LocalHeroPalette.current
     val context = LocalContext.current
-    var downloads by remember { mutableStateOf<List<DownloadEntry>>(emptyList()) }
+
+    LaunchedEffect(Unit) { AppDownloader.init(context) }
+    val appTasks by AppDownloader.tasks.collectAsState()
+    val metricsMap by AppDownloader.metrics.collectAsState()
+
+    var legacyDownloads by remember { mutableStateOf<List<DownloadEntry>>(emptyList()) }
     var refreshKey by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(refreshKey) {
         while (true) {
-            val fresh = DownloadTracker.queryAll(context)
-            downloads = fresh
-            val activeCount = fresh.count { it.isActive }
-            onActiveCountChanged(activeCount)
-            delay(if (activeCount > 0) 800L else 2500L)
+            legacyDownloads = DownloadTracker.queryAll(context)
+            delay(if (legacyDownloads.any { it.isActive }) 1200L else 4000L)
         }
     }
 
-    val activeList = remember(downloads) { downloads.filter { it.isActive } }
-    val completedList = remember(downloads) { downloads.filter { !it.isActive } }
+    val activeAppTasks = remember(appTasks) { appTasks.filter { it.isActive || it.isPaused } }
+    val finishedAppTasks = remember(appTasks) { appTasks.filter { !it.isActive && !it.isPaused } }
+    val legacyActiveCount = remember(legacyDownloads) { legacyDownloads.count { it.isActive } }
+    val totalActiveCount = appTasks.count { it.isActive } + legacyActiveCount
+
+    LaunchedEffect(totalActiveCount) {
+        onActiveCountChanged(totalActiveCount)
+    }
+
+    val hasAny = appTasks.isNotEmpty() || legacyDownloads.isNotEmpty()
 
     Column(
         modifier = Modifier
@@ -106,17 +130,34 @@ fun DownloadsScreen(
                     letterSpacing = 1.sp
                 )
                 Text(
-                    "${activeList.size} active • ${completedList.size} saved",
+                    "${activeAppTasks.size + legacyActiveCount} active/paused • ${finishedAppTasks.size + legacyDownloads.count { !it.isActive }} saved",
                     color = palette.muted,
                     fontSize = 11.sp
                 )
             }
-            IconButton(onClick = { refreshKey++ }) {
-                Icon(Icons.Outlined.Refresh, contentDescription = "Refresh", tint = palette.accent)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (appTasks.any { it.isActive }) {
+                    OutlinedButton(
+                        onClick = {
+                            AppDownloader.pauseAll(context)
+                            onToast("Paused all active downloads")
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, palette.border),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Icon(Icons.Outlined.Pause, null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Pause All", color = palette.text, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                IconButton(onClick = { refreshKey++ }) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh", tint = palette.accent)
+                }
             }
         }
 
-        if (downloads.isEmpty()) {
+        if (!hasAny) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -140,7 +181,7 @@ fun DownloadsScreen(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Open any movie from Catalog and tap Download. Live progress and saved files will appear right here.",
+                        "Open any movie from Catalog and tap Download. High-speed multi-connection downloads with Pause & Resume appear right here.",
                         color = palette.muted,
                         fontSize = 12.sp,
                         textAlign = TextAlign.Center,
@@ -154,10 +195,10 @@ fun DownloadsScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                if (activeList.isNotEmpty()) {
-                    item(key = "sec_active") {
+                if (activeAppTasks.isNotEmpty()) {
+                    item(key = "sec_app_active") {
                         Text(
-                            "IN PROGRESS (${activeList.size})",
+                            "ACTIVE & PAUSED (${activeAppTasks.size})",
                             color = palette.accent2,
                             fontFamily = OrbitronFontFamily,
                             fontSize = 10.sp,
@@ -166,23 +207,31 @@ fun DownloadsScreen(
                             modifier = Modifier.padding(vertical = 4.dp)
                         )
                     }
-                    items(activeList, key = { it.id }) { entry ->
-                        DownloadCard(
-                            entry = entry,
+                    items(activeAppTasks, key = { "app_${it.id}" }) { task ->
+                        AppDownloadCard(
+                            task = task,
+                            metric = metricsMap[task.id],
+                            onPause = {
+                                AppDownloader.pause(context, task.id)
+                                onToast("Paused ${task.title}")
+                            },
+                            onResume = {
+                                AppDownloader.resume(context, task.id)
+                                onToast("Resuming ${task.title}")
+                            },
                             onOpen = {},
                             onRemove = {
-                                DownloadTracker.remove(context, entry.id)
-                                onToast("Cancelled ${entry.title}")
-                                refreshKey++
+                                AppDownloader.cancelAndRemove(context, task.id)
+                                onToast("Cancelled ${task.title}")
                             }
                         )
                     }
                 }
 
-                if (completedList.isNotEmpty()) {
-                    item(key = "sec_done") {
+                if (finishedAppTasks.isNotEmpty()) {
+                    item(key = "sec_app_done") {
                         Text(
-                            "HISTORY (${completedList.size})",
+                            "COMPLETED & HISTORY (${finishedAppTasks.size})",
                             color = palette.muted,
                             fontFamily = OrbitronFontFamily,
                             fontSize = 10.sp,
@@ -191,8 +240,49 @@ fun DownloadsScreen(
                             modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
                         )
                     }
-                    items(completedList, key = { it.id }) { entry ->
-                        DownloadCard(
+                    items(finishedAppTasks, key = { "app_${it.id}" }) { task ->
+                        AppDownloadCard(
+                            task = task,
+                            metric = null,
+                            onPause = {},
+                            onResume = {
+                                AppDownloader.retry(context, task.id)
+                                onToast("Retrying ${task.title}")
+                            },
+                            onOpen = {
+                                if (task.isAppUpdate) {
+                                    when (UpdateChecker.installApk(context, File(task.savePath))) {
+                                        InstallResult.STARTED -> onToast("Opening installer…")
+                                        InstallResult.NEEDS_PERMISSION -> onToast("Allow 'Install unknown apps', then tap Install APK again.")
+                                        InstallResult.FAILED -> onToast("APK file not found.")
+                                    }
+                                } else {
+                                    val opened = AppDownloader.openFile(context, task)
+                                    if (!opened) onToast("Could not open file. It may have been removed or no video player installed.")
+                                }
+                            },
+                            onRemove = {
+                                AppDownloader.cancelAndRemove(context, task.id, deleteCompletedFile = false)
+                                onToast("Removed from list")
+                            }
+                        )
+                    }
+                }
+
+                if (legacyDownloads.isNotEmpty()) {
+                    item(key = "sec_legacy") {
+                        Text(
+                            "EARLIER SYSTEM DOWNLOADS (${legacyDownloads.size})",
+                            color = palette.muted,
+                            fontFamily = OrbitronFontFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 1.2.sp,
+                            modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)
+                        )
+                    }
+                    items(legacyDownloads, key = { "dm_${it.id}" }) { entry ->
+                        LegacyDownloadCard(
                             entry = entry,
                             onOpen = {
                                 val opened = DownloadTracker.openFile(context, entry)
@@ -212,7 +302,219 @@ fun DownloadsScreen(
 }
 
 @Composable
-private fun DownloadCard(
+private fun AppDownloadCard(
+    task: AppDownloadTask,
+    metric: DownloadMetrics?,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onOpen: () -> Unit,
+    onRemove: () -> Unit
+) {
+    val palette = LocalHeroPalette.current
+    val (pillBg, pillFg) = when {
+        task.isCompleted -> Color(0x2610B981) to Color(0xFF34D399)
+        task.isFailed -> Color(0x26EF4444) to Color(0xFFF87171)
+        task.isPaused -> Color(0x26F59E0B) to Color(0xFFFBBF24)
+        else -> palette.glow to palette.accent2
+    }
+
+    Surface(
+        onClick = { if (task.isCompleted) onOpen() },
+        shape = RoundedCornerShape(16.dp),
+        color = palette.card,
+        border = BorderStroke(
+            1.dp,
+            when {
+                task.isActive -> palette.accent.copy(alpha = 0.7f)
+                task.isPaused -> Color(0xFFF59E0B).copy(alpha = 0.5f)
+                else -> palette.border
+            }
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = when {
+                        task.isCompleted && task.isAppUpdate -> Icons.Outlined.SystemUpdate
+                        task.isCompleted -> Icons.Outlined.CheckCircle
+                        task.isFailed -> Icons.Outlined.ErrorOutline
+                        task.isPaused -> Icons.Outlined.Pause
+                        else -> Icons.Outlined.Download
+                    },
+                    contentDescription = null,
+                    tint = pillFg,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = task.title,
+                        color = palette.text,
+                        fontFamily = OrbitronFontFamily,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        StatusPill(task.statusLabel.uppercase(), pillBg, pillFg)
+                        if (task.supportsRanges && (task.isActive || task.isPaused)) {
+                            StatusPill("RESUMABLE", Color(0x2010B981), Color(0xFF34D399))
+                        }
+                    }
+                }
+                IconButton(onClick = onRemove) {
+                    Icon(
+                        if (task.isActive || task.isPaused) Icons.Outlined.Close else Icons.Outlined.DeleteOutline,
+                        contentDescription = if (task.isActive || task.isPaused) "Cancel" else "Remove",
+                        tint = palette.muted
+                    )
+                }
+            }
+
+            if (task.isFailed && task.error.isNotBlank()) {
+                Text(task.error, color = Color(0xFFF87171), fontSize = 10.sp, maxLines = 2)
+            }
+
+            if (task.isActive || task.isPaused) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val leftLabel = buildString {
+                        if (task.totalBytes > 0L) append("${task.progressPercent}%")
+                        else if (task.isPaused) append("Paused")
+                        else append("Connecting…")
+                        if (task.isActive && !metric?.speedText.isNullOrBlank()) {
+                            append(" • ${metric!!.speedText}")
+                        }
+                        if (task.isActive && !metric?.etaText.isNullOrBlank()) {
+                            append(" • ${metric!!.etaText}")
+                        }
+                    }
+                    Text(
+                        text = leftLabel,
+                        color = if (task.isPaused) Color(0xFFFBBF24) else palette.accent,
+                        fontFamily = OrbitronFontFamily,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(task.sizeText, color = palette.muted, fontSize = 10.sp)
+                }
+                if (task.totalBytes > 0L || task.isPaused) {
+                    LinearProgressIndicator(
+                        progress = { task.progressFraction },
+                        color = if (task.isPaused) Color(0xFFF59E0B) else palette.accent,
+                        trackColor = palette.card2,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        color = palette.accent,
+                        trackColor = palette.card2,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                    )
+                }
+
+                // Pause / Resume controls
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (task.isActive) {
+                        Button(
+                            onClick = onPause,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFF59E0B),
+                                contentColor = Color(0xFF0B0E14)
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Outlined.Pause, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Pause", fontFamily = OrbitronFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        Button(
+                            onClick = onResume,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF10B981),
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Outlined.PlayArrow, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Resume", fontFamily = OrbitronFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onRemove,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, palette.border)
+                    ) {
+                        Text("Cancel", color = palette.muted, fontFamily = OrbitronFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            } else if (task.isFailed) {
+                Button(
+                    onClick = onResume,
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color(0xFF05070D)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Outlined.Refresh, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Retry Download", fontFamily = OrbitronFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            } else if (task.isCompleted) {
+                Button(
+                    onClick = onOpen,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF10B981),
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        if (task.isAppUpdate) Icons.Outlined.SystemUpdate else Icons.Outlined.FolderOpen,
+                        null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (task.isAppUpdate) "Install Update APK" else "Open File (${task.sizeText})",
+                        fontFamily = OrbitronFontFamily,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LegacyDownloadCard(
     entry: DownloadEntry,
     onOpen: () -> Unit,
     onRemove: () -> Unit
@@ -228,7 +530,7 @@ private fun DownloadCard(
         onClick = { if (entry.isCompleted) onOpen() },
         shape = RoundedCornerShape(16.dp),
         color = palette.card,
-        border = BorderStroke(1.dp, if (entry.isActive) palette.accent.copy(alpha = 0.6f) else palette.border),
+        border = BorderStroke(1.dp, palette.border),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -272,41 +574,7 @@ private fun DownloadCard(
                 }
             }
 
-            if (entry.isActive) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = if (entry.bytesTotal > 0L) "${entry.progressPercent}%" else "Connecting…",
-                        color = palette.accent,
-                        fontFamily = OrbitronFontFamily,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Black
-                    )
-                    Text(entry.sizeText, color = palette.muted, fontSize = 10.sp)
-                }
-                if (entry.bytesTotal > 0L) {
-                    LinearProgressIndicator(
-                        progress = { entry.progressFraction },
-                        color = palette.accent,
-                        trackColor = palette.card2,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(8.dp)
-                            .clip(RoundedCornerShape(99.dp))
-                    )
-                } else {
-                    LinearProgressIndicator(
-                        color = palette.accent,
-                        trackColor = palette.card2,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(8.dp)
-                            .clip(RoundedCornerShape(99.dp))
-                    )
-                }
-            } else if (entry.isCompleted) {
+            if (entry.isCompleted) {
                 Button(
                     onClick = onOpen,
                     shape = RoundedCornerShape(10.dp),

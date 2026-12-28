@@ -47,11 +47,26 @@ class MainActivity : ComponentActivity() {
             requestNotificationPermissionIfNeeded()
         }
 
+        handleIntent(intent)
+
         setContent {
             McuRootApp(
                 vm = vm,
                 onRequestNotificationPermission = ::requestNotificationPermissionIfNeeded
             )
+        }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: android.content.Intent?) {
+        val openTab = intent?.getStringExtra(com.shashwat.mcutracker.data.DownloadService.EXTRA_OPEN_TAB)
+        if (openTab == "downloads") {
+            vm.setTab(com.shashwat.mcutracker.data.MainTab.DOWNLOADS)
         }
     }
 

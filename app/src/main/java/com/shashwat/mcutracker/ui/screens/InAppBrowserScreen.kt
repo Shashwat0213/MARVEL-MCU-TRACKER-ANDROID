@@ -1,11 +1,9 @@
 package com.shashwat.mcutracker.ui.screens
 
 import android.annotation.SuppressLint
-import android.app.DownloadManager
-import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
-import android.os.Environment
+import android.os.Message
 import android.webkit.CookieManager
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
@@ -41,23 +39,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.shashwat.mcutracker.data.AppConfig
+import com.shashwat.mcutracker.data.AppDownloader
+import com.shashwat.mcutracker.data.ExternalLinkHelper
 import com.shashwat.mcutracker.ui.theme.LocalHeroPalette
 import com.shashwat.mcutracker.ui.theme.OrbitronFontFamily
 
 /**
- * In-app WebView browser so movie download/watch/trailer links stay INSIDE the app.
+ * In-app WebView browser so movie download/watch links stay INSIDE the app.
  * Features:
  * - Back navigation through WebView history (then closes browser)
- * - Close button & Refresh button
- * - Linear loading progress bar
- * - DownloadListener wired to Android DownloadManager with cookies, User-Agent, Referer & redirects
+ * - Close & Refresh buttons + linear progress bar
+ * - YouTube links automatically open in the original YouTube app
+ * - DownloadListener wired to high-speed resumable AppDownloader (4x parallel chunks + Pause/Resume)
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -65,10 +64,10 @@ fun InAppBrowserScreen(
     initialTitle: String,
     initialUrl: String,
     onToast: (String) -> Unit,
+    onOpenDownloads: () -> Unit = {},
     onClose: () -> Unit
 ) {
     val palette = LocalHeroPalette.current
-    val context = LocalContext.current
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var pageTitle by remember { mutableStateOf(initialTitle) }
@@ -172,7 +171,7 @@ fun InAppBrowserScreen(
                         mediaPlaybackRequiresUserGesture = false
                         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                         allowFileAccess = false
-                        setSupportMultipleWindows(false)
+                        setSupportMultipleWindows(true)
                     }
 
                     webChromeClient = object : WebChromeClient() {
@@ -183,6 +182,26 @@ fun InAppBrowserScreen(
 
                         override fun onReceivedTitle(view: WebView?, title: String?) {
                             if (!title.isNullOrBlank()) pageTitle = title
+                        }
+
+                        // Handle legitimate target="_blank" download links inside the same WebView
+                        override fun onCreateWindow(
+                            view: WebView?,
+                            isDialog: Boolean,
+                            isUserGesture: Boolean,
+                            resultMsg: Message?
+                        ): Boolean {
+                            if (!isUserGesture) return false
+                            val hitTest = view?.hitTestResult
+                            val targetUrl = hitTest?.extra.orEmpty()
+                            val safe = AppConfig.safeUrl(targetUrl)
+                            if (safe.isBlank()) return false
+                            if (ExternalLinkHelper.isYouTubeUrl(safe)) {
+                                ExternalLinkHelper.openYouTube(ctx, safe)
+                            } else {
+                                view?.loadUrl(safe)
+                            }
+                            return false
                         }
                     }
 
@@ -205,21 +224,40 @@ fun InAppBrowserScreen(
                                 // Block unsafe/non-http schemes (like intent:// ad hijacks) inside browser
                                 return true
                             }
+                            // Route YouTube links to original native YouTube app
+                            if (ExternalLinkHelper.isYouTubeUrl(safe)) {
+                                ExternalLinkHelper.openYouTube(ctx, safe)
+                                return true
+                            }
                             currentUrl = safe
-                            return false // Keep navigation & redirects inside the in-app WebView
+                            return false // Keep download/watch navigation & redirects inside the in-app WebView
                         }
                     }
 
                     setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
-                        enqueueDownload(
+                        val safe = AppConfig.safeUrl(url)
+                        if (safe.isBlank()) {
+                            onToast("Unsupported download link.")
+                            return@setDownloadListener
+                        }
+                        val cookies = runCatching { CookieManager.getInstance().getCookie(safe) }.getOrNull()
+                        val guessed = URLUtil.guessFileName(safe, contentDisposition, mimetype)
+                        val task = AppDownloader.enqueue(
                             context = ctx,
-                            url = url,
-                            userAgent = userAgent,
+                            url = safe,
+                            title = guessed.ifBlank { pageTitle },
                             contentDisposition = contentDisposition,
                             mimeType = mimetype,
-                            referer = this.url,
-                            onToast = onToast
+                            cookies = cookies,
+                            userAgent = userAgent,
+                            referer = this.url
                         )
+                        if (task != null) {
+                            onToast("⚡ Fast download started: ${task.fileName}")
+                            onOpenDownloads()
+                        } else {
+                            onToast("Could not start download.")
+                        }
                     }
 
                     webViewRef = this
@@ -227,43 +265,5 @@ fun InAppBrowserScreen(
                 }
             }
         )
-    }
-}
-
-private fun enqueueDownload(
-    context: Context,
-    url: String,
-    userAgent: String?,
-    contentDisposition: String?,
-    mimeType: String?,
-    referer: String?,
-    onToast: (String) -> Unit
-) {
-    val safe = AppConfig.safeUrl(url)
-    if (safe.isBlank()) {
-        onToast("Unsupported download link.")
-        return
-    }
-    runCatching {
-        val fileName = URLUtil.guessFileName(safe, contentDisposition, mimeType)
-            .ifBlank { "mcu-download-${System.currentTimeMillis()}" }
-        val request = DownloadManager.Request(Uri.parse(safe)).apply {
-            setTitle(fileName)
-            setDescription("Downloading via MCU Tracker…")
-            mimeType?.takeIf { it.isNotBlank() }?.let { setMimeType(it) }
-            val cookies = CookieManager.getInstance().getCookie(safe)
-            if (!cookies.isNullOrBlank()) addRequestHeader("Cookie", cookies)
-            if (!userAgent.isNullOrBlank()) addRequestHeader("User-Agent", userAgent)
-            if (!referer.isNullOrBlank()) addRequestHeader("Referer", referer)
-            setAllowedOverMetered(true)
-            setAllowedOverRoaming(true)
-            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
-        }
-        val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        dm.enqueue(request)
-        onToast("⬇️ Downloading $fileName — check notifications for progress!")
-    }.onFailure { err ->
-        onToast("Download failed: ${err.message ?: "unknown error"}")
     }
 }

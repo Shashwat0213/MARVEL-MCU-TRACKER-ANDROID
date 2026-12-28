@@ -208,6 +208,7 @@ fun MovieDetailDialog(
                     val trailer = AppConfig.safeUrl(movie.trailer)
                     val watch = AppConfig.safeUrl(movie.watchUrl)
                     val download = AppConfig.safeUrl(movie.downloadUrl)
+                    val context = androidx.compose.ui.platform.LocalContext.current
 
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -215,7 +216,14 @@ fun MovieDetailDialog(
                     ) {
                         if (trailer.isNotBlank()) {
                             Button(
-                                onClick = { onOpenUrl("${movie.title} — Trailer", trailer) },
+                                onClick = {
+                                    if (com.shashwat.mcutracker.data.ExternalLinkHelper.isYouTubeUrl(trailer)) {
+                                        val opened = com.shashwat.mcutracker.data.ExternalLinkHelper.openYouTube(context, trailer)
+                                        if (!opened) onOpenUrl("${movie.title} — Trailer", trailer)
+                                    } else {
+                                        onOpenUrl("${movie.title} — Trailer", trailer)
+                                    }
+                                },
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626), contentColor = Color.White),
                                 shape = RoundedCornerShape(10.dp)
                             ) { Text("▶ Trailer", fontSize = 11.sp, fontWeight = FontWeight.Bold) }

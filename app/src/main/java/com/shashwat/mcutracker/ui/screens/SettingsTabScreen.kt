@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Feedback
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -69,7 +70,9 @@ fun SettingsTabScreen(
     onClearCache: () -> Unit,
     onOpenAdmin: () -> Unit,
     onOpenLogin: () -> Unit,
-    onLogout: () -> Unit
+    onLogout: () -> Unit,
+    checkingUpdate: Boolean = false,
+    onCheckUpdates: () -> Unit = {}
 ) {
     val palette = LocalHeroPalette.current
 
@@ -264,6 +267,14 @@ fun SettingsTabScreen(
                 border = BorderStroke(1.dp, palette.border)
             ) {
                 Column {
+                    SettingsActionRow(
+                        icon = Icons.Outlined.SystemUpdate,
+                        title = if (checkingUpdate) "Checking for Updates…" else "Check for Updates",
+                        subtitle = "Current version: v${BuildConfig.VERSION_NAME} • Tap to check latest release",
+                        tint = palette.accent,
+                        onClick = { if (!checkingUpdate) onCheckUpdates() }
+                    )
+                    HorizontalDivider(color = palette.border.copy(alpha = 0.35f))
                     SettingsActionRow(
                         icon = Icons.Outlined.Feedback,
                         title = "Send Feedback",

@@ -37,6 +37,7 @@ class McuTrackerApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         NotificationHelper.createChannels(this)
+        com.shashwat.mcutracker.data.AppDownloader.init(this)
         initFirebase()
     }
 
