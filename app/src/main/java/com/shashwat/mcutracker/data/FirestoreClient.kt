@@ -117,10 +117,58 @@ class FirestoreClient(private val http: OkHttpClient) {
     }
 
     /* ═══════════ MOVIES ═══════════ */
+    private fun queryPublishedMovies(idToken: String?): List<JsonObject> {
+        val body = buildJsonObject {
+            put(
+                "structuredQuery",
+                buildJsonObject {
+                    put(
+                        "from",
+                        kotlinx.serialization.json.buildJsonArray {
+                            add(buildJsonObject { put("collectionId", kotlinx.serialization.json.JsonPrimitive("movies")) })
+                        }
+                    )
+                    put(
+                        "where",
+                        buildJsonObject {
+                            put(
+                                "fieldFilter",
+                                buildJsonObject {
+                                    put("field", buildJsonObject { put("fieldPath", kotlinx.serialization.json.JsonPrimitive("status")) })
+                                    put("op", kotlinx.serialization.json.JsonPrimitive("EQUAL"))
+                                    put("value", buildJsonObject { put("stringValue", kotlinx.serialization.json.JsonPrimitive("published")) })
+                                }
+                            )
+                        }
+                    )
+                }
+            )
+        }
+        val req = Request.Builder()
+            .url("$base:runQuery")
+            .post(body.toString().toRequestBody(jsonMedia))
+            .withAuth(idToken)
+            .build()
+        http.newCall(req).execute().use { res ->
+            val raw = res.body?.string().orEmpty()
+            if (!res.isSuccessful) {
+                throw IllegalStateException(parseError(raw, "Could not load movies (${res.code})"))
+            }
+            val arr = json.parseToJsonElement(raw).jsonArray
+            return arr.mapNotNull { elem ->
+                (elem as? JsonObject)?.get("document") as? JsonObject
+            }
+        }
+    }
+
     suspend fun fetchMovies(idToken: String? = null, includeDrafts: Boolean = false): List<Movie> =
         withContext(Dispatchers.IO) {
-            listAllDocuments("movies", idToken)
-                .map { FirestoreCodec.parseMovie(it) }
+            val docs = if (includeDrafts) {
+                listAllDocuments("movies", idToken)
+            } else {
+                queryPublishedMovies(idToken)
+            }
+            docs.map { FirestoreCodec.parseMovie(it) }
                 .filter { includeDrafts || it.isPublished }
         }
 

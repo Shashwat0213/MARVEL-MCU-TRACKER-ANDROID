@@ -830,9 +830,10 @@ fun WebsiteHomeScreen(
                                     Text("⚠️", fontSize = 36.sp)
                                     Spacer(Modifier.height(8.dp))
                                     Text(
-                                        "Could not load movies. Please check your connection and try again.",
+                                        state.moviesError?.takeIf { it.isNotBlank() }
+                                            ?: "Could not load movies. Please check your connection and try again.",
                                         color = palette.muted,
-                                        fontSize = 13.sp,
+                                        fontSize = 12.sp,
                                         textAlign = TextAlign.Center
                                     )
                                     Spacer(Modifier.height(14.dp))

@@ -456,12 +456,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         runCatching {
             moviesListener?.remove()
             moviesListener = fbDb.collection("movies")
+                .whereEqualTo("status", "published")
                 .addSnapshotListener { snapshot, error ->
-                    if (error != null || snapshot == null) return@addSnapshotListener
+                    if (error != null) {
+                        _state.update {
+                            if (it.movies.isEmpty()) {
+                                it.copy(
+                                    isLoadingMovies = false,
+                                    moviesError = error.message ?: "Permission denied loading movies."
+                                )
+                            } else {
+                                it
+                            }
+                        }
+                        return@addSnapshotListener
+                    }
+                    if (snapshot == null) return@addSnapshotListener
                     val parsed = snapshot.documents.mapNotNull { doc ->
                         val data = doc.data ?: return@mapNotNull null
-                        val status = (data["status"] as? String).orEmpty()
-                        if (status.isNotBlank() && status != "published") return@mapNotNull null
                         docToMovie(doc.id, data)
                     }
                     viewModelScope.launch(Dispatchers.IO) {
@@ -929,7 +941,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _state.update { it.copy(isLoadingMovies = true, moviesError = null) }
             runCatching {
-                val movies = firestore.fetchMovies(includeDrafts = false)
+                val movies = firestore.fetchMovies(
+                    idToken = _state.value.session?.idToken,
+                    includeDrafts = false
+                )
                 withContext(Dispatchers.IO) { store.saveMoviesCache(movies) }
                 _state.update { it.copy(movies = movies, isLoadingMovies = false, moviesError = null) }
             }.onFailure { err ->
