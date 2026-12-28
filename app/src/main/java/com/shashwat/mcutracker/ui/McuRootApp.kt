@@ -45,6 +45,7 @@ import com.shashwat.mcutracker.data.DownloadTracker
 import com.shashwat.mcutracker.data.MainTab
 import com.shashwat.mcutracker.data.MainUiStateFilterHelper
 import com.shashwat.mcutracker.data.UpdateChecker
+import com.shashwat.mcutracker.data.VideoPlayerTarget
 import com.shashwat.mcutracker.ui.components.ArcSplashLoader
 import com.shashwat.mcutracker.ui.components.UpdateAvailableDialog
 import com.shashwat.mcutracker.ui.screens.AdminScreen
@@ -57,6 +58,7 @@ import com.shashwat.mcutracker.ui.screens.MovieDetailDialog
 import com.shashwat.mcutracker.ui.screens.ResetTrackerDialog
 import com.shashwat.mcutracker.ui.screens.SettingsTabScreen
 import com.shashwat.mcutracker.ui.screens.SmoothCatalogScreen
+import com.shashwat.mcutracker.ui.screens.VideoPlayerScreen
 import com.shashwat.mcutracker.ui.state.MainViewModel
 import com.shashwat.mcutracker.ui.theme.LocalHeroPalette
 import com.shashwat.mcutracker.ui.theme.McuTrackerTheme
@@ -83,6 +85,7 @@ fun McuRootApp(
     var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var checkingUpdate by remember { mutableStateOf(false) }
     var autoUpdateChecked by remember { mutableStateOf(false) }
+    var videoTarget by remember { mutableStateOf<VideoPlayerTarget?>(null) }
 
     LaunchedEffect(Unit) { AppDownloader.init(context) }
     val appTasks by AppDownloader.tasks.collectAsState()
@@ -153,10 +156,24 @@ fun McuRootApp(
     McuTrackerTheme(heroTheme = state.heroTheme, lightMode = state.lightMode) {
         val palette = LocalHeroPalette.current
         val browserTarget = state.browserTarget
+        val activeVideo = videoTarget
 
         when {
             state.isBooting -> {
                 ArcSplashLoader()
+            }
+            activeVideo != null -> {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    VideoPlayerScreen(
+                        target = activeVideo,
+                        onToast = vm::showToast,
+                        onClose = { videoTarget = null }
+                    )
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier.align(androidx.compose.ui.Alignment.BottomCenter)
+                    )
+                }
             }
             browserTarget != null -> {
                 InAppBrowserScreen(
@@ -294,7 +311,8 @@ fun McuRootApp(
                                 onToggleDropped = vm::toggleDropped
                             )
                             MainTab.DOWNLOADS -> DownloadsScreen(
-                                onToast = vm::showToast
+                                onToast = vm::showToast,
+                                onPlayVideo = { videoTarget = it }
                             )
                             MainTab.SETTINGS -> SettingsTabScreen(
                                 state = state,

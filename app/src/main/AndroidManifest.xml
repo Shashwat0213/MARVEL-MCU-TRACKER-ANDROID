@@ -33,6 +33,7 @@
 
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:exported="true"
             android:theme="@style/Theme.McuTracker.Splash"
             android:windowSoftInputMode="adjustResize">

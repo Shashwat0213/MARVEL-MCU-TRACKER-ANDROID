@@ -1,5 +1,8 @@
 package com.shashwat.mcutracker.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -24,10 +27,12 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -61,6 +66,8 @@ import com.shashwat.mcutracker.data.DownloadMetrics
 import com.shashwat.mcutracker.data.DownloadTracker
 import com.shashwat.mcutracker.data.InstallResult
 import com.shashwat.mcutracker.data.UpdateChecker
+import com.shashwat.mcutracker.data.VideoPlaybackHelper
+import com.shashwat.mcutracker.data.VideoPlayerTarget
 import com.shashwat.mcutracker.ui.components.StatusPill
 import com.shashwat.mcutracker.ui.theme.LocalHeroPalette
 import com.shashwat.mcutracker.ui.theme.OrbitronFontFamily
@@ -71,16 +78,33 @@ import java.io.File
  * High-speed native Downloads Manager featuring:
  * - Multi-connection (up to 4x) live speed (MB/s) & ETA
  * - Real Pause / Resume / Retry / Cancel controls
- * - Tap-to-open for completed movies & Install button for OTA APK updates
- * - Compatibility section for earlier Android DownloadManager files
+ * - Built-in MX Player-style "Play in App" button for completed videos (+ External fallback)
+ * - Local video picker icon to play any movie saved on phone inside the built-in player
+ * - Install button for OTA APK updates & compatibility section for DownloadManager files
  */
 @Composable
 fun DownloadsScreen(
     onToast: (String) -> Unit,
+    onPlayVideo: (VideoPlayerTarget) -> Unit = {},
     onActiveCountChanged: (Int) -> Unit = {}
 ) {
     val palette = LocalHeroPalette.current
     val context = LocalContext.current
+
+    val localVideoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val name = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "Local Video" } ?: "Local Video"
+            onPlayVideo(
+                VideoPlayerTarget(
+                    title = name,
+                    uriString = uri.toString(),
+                    mimeType = context.contentResolver.getType(uri) ?: "video/*"
+                )
+            )
+        }
+    }
 
     LaunchedEffect(Unit) { AppDownloader.init(context) }
     val appTasks by AppDownloader.tasks.collectAsState()
@@ -150,6 +174,9 @@ fun DownloadsScreen(
                         Spacer(Modifier.width(4.dp))
                         Text("Pause All", color = palette.text, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     }
+                }
+                IconButton(onClick = { localVideoPicker.launch(arrayOf("video/*")) }) {
+                    Icon(Icons.Outlined.VideoLibrary, contentDescription = "Play local video", tint = palette.accent2)
                 }
                 IconButton(onClick = { refreshKey++ }) {
                     Icon(Icons.Outlined.Refresh, contentDescription = "Refresh", tint = palette.accent)
@@ -241,9 +268,11 @@ fun DownloadsScreen(
                         )
                     }
                     items(finishedAppTasks, key = { "app_${it.id}" }) { task ->
+                        val isVideo = !task.isAppUpdate && VideoPlaybackHelper.isVideoFile(task.fileName, task.mimeType)
                         AppDownloadCard(
                             task = task,
                             metric = null,
+                            isVideo = isVideo,
                             onPause = {},
                             onResume = {
                                 AppDownloader.retry(context, task.id)
@@ -256,10 +285,23 @@ fun DownloadsScreen(
                                         InstallResult.NEEDS_PERMISSION -> onToast("Allow 'Install unknown apps', then tap Install APK again.")
                                         InstallResult.FAILED -> onToast("APK file not found.")
                                     }
+                                } else if (isVideo && File(task.savePath).exists()) {
+                                    onPlayVideo(
+                                        VideoPlayerTarget(
+                                            title = task.title,
+                                            uriString = Uri.fromFile(File(task.savePath)).toString(),
+                                            mimeType = task.mimeType,
+                                            localFilePath = task.savePath
+                                        )
+                                    )
                                 } else {
                                     val opened = AppDownloader.openFile(context, task)
-                                    if (!opened) onToast("Could not open file. It may have been removed or no video player installed.")
+                                    if (!opened) onToast("Could not open file. It may have been removed.")
                                 }
+                            },
+                            onOpenExternal = {
+                                val opened = AppDownloader.openFile(context, task)
+                                if (!opened) onToast("No external player installed or file missing.")
                             },
                             onRemove = {
                                 AppDownloader.cancelAndRemove(context, task.id, deleteCompletedFile = false)
@@ -282,9 +324,25 @@ fun DownloadsScreen(
                         )
                     }
                     items(legacyDownloads, key = { "dm_${it.id}" }) { entry ->
+                        val isVideo = VideoPlaybackHelper.isVideoFile(entry.title, entry.mimeType)
                         LegacyDownloadCard(
                             entry = entry,
+                            isVideo = isVideo,
                             onOpen = {
+                                if (isVideo && entry.localUri.isNotBlank()) {
+                                    onPlayVideo(
+                                        VideoPlayerTarget(
+                                            title = entry.title,
+                                            uriString = entry.localUri,
+                                            mimeType = entry.mimeType.ifBlank { "video/*" }
+                                        )
+                                    )
+                                } else {
+                                    val opened = DownloadTracker.openFile(context, entry)
+                                    if (!opened) onToast("Could not open file. It may have been moved or deleted.")
+                                }
+                            },
+                            onOpenExternal = {
                                 val opened = DownloadTracker.openFile(context, entry)
                                 if (!opened) onToast("Could not open file. It may have been moved or deleted.")
                             },
@@ -305,9 +363,11 @@ fun DownloadsScreen(
 private fun AppDownloadCard(
     task: AppDownloadTask,
     metric: DownloadMetrics?,
+    isVideo: Boolean = false,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onOpen: () -> Unit,
+    onOpenExternal: () -> Unit = {},
     onRemove: () -> Unit
 ) {
     val palette = LocalHeroPalette.current
@@ -486,27 +546,64 @@ private fun AppDownloadCard(
                     Text("Retry Download", fontFamily = OrbitronFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             } else if (task.isCompleted) {
-                Button(
-                    onClick = onOpen,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF10B981),
-                        contentColor = Color.White
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(
-                        if (task.isAppUpdate) Icons.Outlined.SystemUpdate else Icons.Outlined.FolderOpen,
-                        null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        if (task.isAppUpdate) "Install Update APK" else "Open File (${task.sizeText})",
-                        fontFamily = OrbitronFontFamily,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                if (isVideo) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = onOpen,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.accent,
+                                contentColor = Color(0xFF05070D)
+                            ),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Outlined.PlayArrow, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "Play in App (${task.sizeText})",
+                                fontFamily = OrbitronFontFamily,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Black,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onOpenExternal,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, palette.border),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                        ) {
+                            Icon(Icons.Outlined.OpenInNew, contentDescription = "Open external", tint = palette.text, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                } else {
+                    Button(
+                        onClick = onOpen,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF10B981),
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            if (task.isAppUpdate) Icons.Outlined.SystemUpdate else Icons.Outlined.FolderOpen,
+                            null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (task.isAppUpdate) "Install Update APK" else "Open File (${task.sizeText})",
+                            fontFamily = OrbitronFontFamily,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }
@@ -516,7 +613,9 @@ private fun AppDownloadCard(
 @Composable
 private fun LegacyDownloadCard(
     entry: DownloadEntry,
+    isVideo: Boolean = false,
     onOpen: () -> Unit,
+    onOpenExternal: () -> Unit = {},
     onRemove: () -> Unit
 ) {
     val palette = LocalHeroPalette.current
@@ -575,18 +674,48 @@ private fun LegacyDownloadCard(
             }
 
             if (entry.isCompleted) {
-                Button(
-                    onClick = onOpen,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF10B981),
-                        contentColor = Color.White
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Outlined.FolderOpen, null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Open File", fontFamily = OrbitronFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                if (isVideo) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = onOpen,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.accent,
+                                contentColor = Color(0xFF05070D)
+                            ),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Outlined.PlayArrow, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Play in App", fontFamily = OrbitronFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenExternal,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, palette.border),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                        ) {
+                            Icon(Icons.Outlined.OpenInNew, contentDescription = "Open external", tint = palette.text, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                } else {
+                    Button(
+                        onClick = onOpen,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF10B981),
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Outlined.FolderOpen, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open File", fontFamily = OrbitronFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
