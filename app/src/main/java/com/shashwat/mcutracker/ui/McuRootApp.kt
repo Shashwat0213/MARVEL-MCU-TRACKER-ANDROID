@@ -34,6 +34,7 @@ import com.shashwat.mcutracker.ui.state.MainViewModel
 import com.shashwat.mcutracker.ui.theme.McuTrackerTheme
 import java.io.File
 
+@OptIn(coil.annotation.ExperimentalCoilApi::class)
 @Composable
 fun McuRootApp(
     vm: MainViewModel,
