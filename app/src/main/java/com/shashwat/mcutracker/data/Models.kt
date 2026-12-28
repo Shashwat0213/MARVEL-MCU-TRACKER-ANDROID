@@ -218,7 +218,8 @@ enum class MovieSort(val label: String) {
 enum class MainTab(val label: String) {
     HOME("Home"),
     CATALOG("Catalog"),
-    PROFILE("Profile")
+    DOWNLOADS("Downloads"),
+    SETTINGS("Settings")
 }
 
 enum class AdminTab(val label: String) {

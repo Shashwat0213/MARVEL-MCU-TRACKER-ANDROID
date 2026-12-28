@@ -261,6 +261,29 @@ fun MovieDetailDialog(
                             ),
                             shape = RoundedCornerShape(10.dp)
                         ) { Text(if (dropped) "🗑️ Dropped" else "🗑️ Drop Movie", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+
+                        val shareContext = androidx.compose.ui.platform.LocalContext.current
+                        Button(
+                            onClick = {
+                                val text = buildString {
+                                    append("🎬 ${movie.title}")
+                                    movie.year?.let { append(" ($it)") }
+                                    if (movie.phase.isNotBlank()) append("\n⚡ ${movie.phase}")
+                                    if (movie.rating > 0) append(" • ⭐ ${"%.1f".format(movie.rating)}/10")
+                                    append("\nTracked on Marvel MCU Tracker!")
+                                }
+                                runCatching {
+                                    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(android.content.Intent.EXTRA_TEXT, text)
+                                    }
+                                    shareContext.startActivity(android.content.Intent.createChooser(send, "Share ${movie.title}"))
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.card2, contentColor = palette.text),
+                            border = BorderStroke(1.dp, palette.border),
+                            shape = RoundedCornerShape(10.dp)
+                        ) { Text("📤 Share", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
                     }
                 }
             }

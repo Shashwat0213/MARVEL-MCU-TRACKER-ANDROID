@@ -50,35 +50,36 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
 
-      - name: Build Debug APK
-        run: ./gradlew assembleDebug --no-daemon
+      - name: Build Optimized Release APK
+        run: ./gradlew assembleRelease --no-daemon
 
       - name: Print & Verify APK SHA-1 & SHA-256 fingerprints
         run: |
+          APK="app/build/outputs/apk/release/app-release.apk"
           APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
           if [ -f "ci-debug.keystore" ]; then
             KS_SHA1="$(keytool -list -v -keystore ci-debug.keystore -storepass android -alias androiddebugkey | awk '/SHA1:/{print tolower($2)}' | tr -d ':')"
             keytool -list -v -keystore ci-debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:" || true
             if [ -n "$APKSIGNER" ]; then
-              APK_OUT="$("$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk)"
+              APK_OUT="$("$APKSIGNER" verify --print-certs "$APK")"
               echo "$APK_OUT" | grep -E "SHA-1|SHA-256" || true
               APK_SHA1="$(echo "$APK_OUT" | awk '/SHA-1 digest:/{print tolower($NF); exit}')"
               echo "Expected SHA-1: $KS_SHA1 | Actual APK SHA-1: $APK_SHA1"
               test "$KS_SHA1" = "$APK_SHA1"
             fi
           elif [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | grep -E "SHA-1|SHA-256" || true
+            "$APKSIGNER" verify --print-certs "$APK" | grep -E "SHA-1|SHA-256" || true
           fi
 
       - name: Rename APK
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk marvel-mcu-tracker-debug.apk
+          cp app/build/outputs/apk/release/app-release.apk marvel-mcu-tracker-debug.apk
           ls -lh marvel-mcu-tracker-debug.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: marvel-mcu-tracker-debug-apk
+          name: marvel-mcu-tracker-apk
           path: marvel-mcu-tracker-debug.apk
           retention-days: 30
 
@@ -88,17 +89,17 @@ jobs:
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF_NAME}"
-            gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Marvel MCU Tracker $TAG" --notes "Automated Android APK build from commit ${GITHUB_SHA::7}."
+            gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Marvel MCU Tracker $TAG" --notes "Automated optimized Android APK build from commit ${GITHUB_SHA::7}."
             gh release upload "$TAG" marvel-mcu-tracker-debug.apk --clobber
           else
             TAG="debug-latest"
             if gh release view "$TAG" >/dev/null 2>&1; then
               gh release upload "$TAG" marvel-mcu-tracker-debug.apk --clobber
-              gh release edit "$TAG" --notes "Latest debug APK built automatically from \`main\` (${GITHUB_SHA::7}). Download and install directly on Android."
+              gh release edit "$TAG" --notes "Latest optimized v1.2.0 APK built from \`main\` (${GITHUB_SHA::7}). Signed with fixed keystore so Google Sign-In works & updates install seamlessly."
             else
               gh release create "$TAG" marvel-mcu-tracker-debug.apk \
-                --title "Latest Debug APK" \
+                --title "Latest APK" \
                 --prerelease \
-                --notes "Latest debug APK built automatically from \`main\` (${GITHUB_SHA::7}). Download and install directly on Android."
+                --notes "Latest optimized v1.2.0 APK built from \`main\` (${GITHUB_SHA::7})."
             fi
           fi
