@@ -33,6 +33,7 @@ import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import java.io.File
@@ -155,19 +156,20 @@ internal fun formatBytes(bytes: Long): String {
 }
 
 /**
- * High-speed resumable multi-connection downloader (up to 4 parallel HTTP Range chunks)
+ * Max-speed resumable multi-connection downloader (up to 8 parallel HTTP Range chunks)
  * writing directly into a single temp file via positional FileChannel writes:
  * - Zero extra disk space and instant finish (rename only, no merge wait)
+ * - Auto-fallback (8 -> 4 -> 2 -> 1) when a host rate-limits parallel connections
  * - True Pause / Resume across app restarts with persisted per-chunk byte offsets
  * - Live speed (MB/s) & ETA metrics exposed via StateFlow
- * - Automatic fallback to single-stream download when host doesn't support Range requests
  */
 object AppDownloader {
     private const val PREFS_NAME = "mcu_downloader_prefs"
     private const val KEY_TASKS = "tasks_v1"
-    private const val MIN_MULTI_CHUNK_BYTES = 2L * 1024L * 1024L // 2 MB
-    private const val MAX_CHUNKS = 4
-    private const val BUFFER_SIZE = 64 * 1024
+    private const val MIN_MULTI_CHUNK_BYTES = 2L * 1024L * 1024L // 2 MB -> 4x
+    private const val MIN_TURBO_CHUNK_BYTES = 10L * 1024L * 1024L // 10 MB -> 8x
+    private const val MAX_CHUNKS = 8
+    private const val BUFFER_SIZE = 256 * 1024
     private const val DEFAULT_UA =
         "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
@@ -176,12 +178,13 @@ object AppDownloader {
 
     private val client: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
-            maxRequests = 16
-            maxRequestsPerHost = 8
+            maxRequests = 32
+            maxRequestsPerHost = 16
         }
         OkHttpClient.Builder()
             .dispatcher(dispatcher)
-            .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .connectionPool(ConnectionPool(16, 3, TimeUnit.MINUTES))
             .connectTimeout(25, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
@@ -692,10 +695,10 @@ object AppDownloader {
             val improvedTemp = File(tempFile.parentFile, "$improvedName.part")
             val improvedMime = resolveMimeType(improvedName, probe.mimeType ?: task.mimeType)
 
-            val chunkCount = if (probe.supportsRanges && probe.totalBytes >= MIN_MULTI_CHUNK_BYTES) {
-                MAX_CHUNKS
-            } else {
-                1
+            val chunkCount = when {
+                probe.supportsRanges && probe.totalBytes >= MIN_TURBO_CHUNK_BYTES -> MAX_CHUNKS
+                probe.supportsRanges && probe.totalBytes >= MIN_MULTI_CHUNK_BYTES -> 4
+                else -> 1
             }
 
             // Reset temp file on fresh download plan
@@ -724,14 +727,49 @@ object AppDownloader {
 
         val activeTemp = File(task.tempPath)
         val total = task.totalBytes
-        val count = task.chunkCount.coerceAtLeast(1)
+        var count = task.chunkCount.coerceAtLeast(1)
 
         if (task.supportsRanges && total > 0L && count > 1) {
-            // Ensure file is pre-sized for positional parallel writes
-            RandomAccessFile(activeTemp, "rw").use { raf ->
-                if (raf.length() != total) raf.setLength(total)
+            while (true) {
+                // Ensure file is pre-sized for positional parallel writes
+                RandomAccessFile(activeTemp, "rw").use { raf ->
+                    if (raf.length() != total) raf.setLength(total)
+                }
+                val currentTask = getTask(taskId) ?: return
+                if (currentTask.status != AppDownloadStatus.DOWNLOADING) return
+                try {
+                    downloadMultiChunk(currentTask, activeTemp)
+                    break
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    val statusNow = getTask(taskId)?.status
+                    if (statusNow != AppDownloadStatus.DOWNLOADING) return
+                    val msg = e.message.orEmpty()
+                    val shouldStepDown = msg.contains("429") || msg.contains("503") || msg.contains("403") || msg.contains("416")
+                    if (!shouldStepDown || count <= 1) throw e
+                    count = when {
+                        count >= 8 -> 4
+                        count >= 4 -> 2
+                        else -> 1
+                    }
+                    // Restart cleanly at lower concurrency
+                    if (activeTemp.exists()) activeTemp.delete()
+                    updateTask(taskId, persist = true) {
+                        it.copy(
+                            chunkCount = count,
+                            chunkDone = List(count) { 0L },
+                            downloadedBytes = 0L,
+                            updatedAtMs = System.currentTimeMillis()
+                        )
+                    }
+                    if (count <= 1) {
+                        val fallbackTask = getTask(taskId) ?: return
+                        downloadSingleStream(fallbackTask, activeTemp)
+                        break
+                    }
+                }
             }
-            downloadMultiChunk(task, activeTemp)
         } else {
             downloadSingleStream(task, activeTemp)
         }

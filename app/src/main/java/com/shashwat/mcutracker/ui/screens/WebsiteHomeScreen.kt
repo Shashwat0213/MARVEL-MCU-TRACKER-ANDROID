@@ -983,12 +983,13 @@ private fun CatalogStatBox(emoji: String, value: String, label: String, modifier
 
 private fun filterEmojiLabel(filter: MovieFilter): String = when (filter) {
     MovieFilter.ALL -> "🎬 All"
+    MovieFilter.UNWATCHED -> "⏳ Unwatched"
+    MovieFilter.WATCHED -> "✅ Watched"
+    MovieFilter.FAVORITES -> "❤️ Favorites"
     MovieFilter.MOVIE -> "🎬 Movies"
     MovieFilter.SERIES -> "📺 Series"
     MovieFilter.SPECIAL -> "⭐ Specials"
-    MovieFilter.WATCHED -> "✅ Watched"
-    MovieFilter.UNWATCHED -> "⏳ Unwatched"
-    MovieFilter.FAVORITES -> "❤️ Favorites"
+    MovieFilter.PRE_MCU -> "🛡️ PRE-MCU"
     MovieFilter.DROPPED -> "🗑️ Dropped"
 }
 

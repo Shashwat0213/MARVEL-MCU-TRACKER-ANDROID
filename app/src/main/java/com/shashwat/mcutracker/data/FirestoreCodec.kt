@@ -97,6 +97,30 @@ object FirestoreCodec {
         return out
     }
 
+    fun getStringList(fields: JsonObject?, key: String): List<String> {
+        val value = fields?.get(key) as? JsonObject ?: return emptyList()
+        val arr = (value["arrayValue"] as? JsonObject)?.get("values") as? JsonArray ?: return emptyList()
+        return arr.mapNotNull {
+            (it as? JsonObject)?.get("stringValue")?.jsonPrimitive?.contentOrNull?.trim()
+        }.filter { it.isNotEmpty() }.distinct()
+    }
+
+    fun stringArrayValue(items: List<String>): JsonObject = buildJsonObject {
+        put(
+            "arrayValue",
+            buildJsonObject {
+                put(
+                    "values",
+                    kotlinx.serialization.json.buildJsonArray {
+                        items.map { it.trim() }.filter { it.isNotEmpty() }.distinct().forEach {
+                            add(stringValue(it))
+                        }
+                    }
+                )
+            }
+        )
+    }
+
     fun parseMovie(doc: JsonObject): Movie {
         val fields = doc["fields"] as? JsonObject
         val docId = docIdFromName(doc["name"]?.jsonPrimitive?.contentOrNull)
@@ -105,6 +129,7 @@ object FirestoreCodec {
             id = docId.ifEmpty { getString(fields, "id") },
             title = getString(fields, "title"),
             type = getString(fields, "type").ifEmpty { "movie" },
+            category = getString(fields, "category"),
             year = getInt(fields, "year"),
             releaseDate = getString(fields, "releaseDate"),
             rating = getDouble(fields, "rating"),
@@ -131,6 +156,7 @@ object FirestoreCodec {
                 put("id", stringValue(movie.id))
                 put("title", stringValue(movie.title))
                 put("type", stringValue(movie.type.ifEmpty { "movie" }))
+                put("category", stringValue(movie.category))
                 put("year", movie.year?.let { intValue(it) } ?: nullValue())
                 put("releaseDate", stringValue(movie.releaseDate))
                 put("rating", doubleValue(movie.rating))
@@ -163,7 +189,9 @@ object FirestoreCodec {
             poster = getString(fields, "poster"),
             subtitle = getString(fields, "subtitle"),
             isConfig = getBoolean(fields, "isConfig"),
-            hideDefault = getBoolean(fields, "hideDefault")
+            hideDefault = getBoolean(fields, "hideDefault"),
+            defaultTheme = getString(fields, "defaultTheme"),
+            customCategories = getStringList(fields, "customCategories")
         )
     }
 

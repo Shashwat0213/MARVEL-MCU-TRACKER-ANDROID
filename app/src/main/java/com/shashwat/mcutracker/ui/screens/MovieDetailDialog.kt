@@ -273,12 +273,14 @@ fun MovieDetailDialog(
                         val shareContext = androidx.compose.ui.platform.LocalContext.current
                         Button(
                             onClick = {
+                                val encodedId = java.net.URLEncoder.encode(movie.id, "UTF-8")
+                                val deepUrl = "https://shashwat0213.github.io/MARVEL-MCU-TRACKER/?movie=$encodedId"
                                 val text = buildString {
-                                    append("🎬 ${movie.title}")
+                                    append("⚡ ${movie.title}")
                                     movie.year?.let { append(" ($it)") }
-                                    if (movie.phase.isNotBlank()) append("\n⚡ ${movie.phase}")
+                                    if (movie.phase.isNotBlank()) append("\n${movie.phase}")
                                     if (movie.rating > 0) append(" • ⭐ ${"%.1f".format(movie.rating)}/10")
-                                    append("\nTracked on Marvel MCU Tracker!")
+                                    append("\n\nOpen in MCU Tracker:\n$deepUrl")
                                 }
                                 runCatching {
                                     val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
@@ -288,8 +290,7 @@ fun MovieDetailDialog(
                                     shareContext.startActivity(android.content.Intent.createChooser(send, "Share ${movie.title}"))
                                 }
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.card2, contentColor = palette.text),
-                            border = BorderStroke(1.dp, palette.border),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB), contentColor = Color.White),
                             shape = RoundedCornerShape(10.dp)
                         ) { Text("📤 Share", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
                     }

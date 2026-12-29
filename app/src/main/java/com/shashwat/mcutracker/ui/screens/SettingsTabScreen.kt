@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Feedback
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -131,10 +132,25 @@ fun SettingsTabScreen(
                             )
                             Spacer(Modifier.height(4.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                StatusPill(state.syncStatus.uppercase(), palette.glow, palette.accent2)
+                                val isErr = state.syncStatus.contains("error", ignoreCase = true) ||
+                                    state.syncStatus.contains("failed", ignoreCase = true)
+                                StatusPill(
+                                    state.syncStatus.uppercase(),
+                                    if (isErr) Color(0x33EF4444) else palette.glow,
+                                    if (isErr) Color(0xFFFCA5A5) else palette.accent2
+                                )
                                 if (state.isAdmin) {
                                     StatusPill("ADMIN", Color(0x33F59E0B), Color(0xFFFBBF24))
                                 }
+                            }
+                            if (state.syncErrorDetail.isNotBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    state.syncErrorDetail,
+                                    color = Color(0xFFFCA5A5),
+                                    fontSize = 9.sp,
+                                    lineHeight = 12.sp
+                                )
                             }
                         }
                     }
@@ -316,6 +332,26 @@ fun SettingsTabScreen(
                         subtitle = "Current version: v${BuildConfig.VERSION_NAME} • Tap to check latest release",
                         tint = palette.accent,
                         onClick = { if (!checkingUpdate) onCheckUpdates() }
+                    )
+                    HorizontalDivider(color = palette.border.copy(alpha = 0.35f))
+                    val shareAppCtx = androidx.compose.ui.platform.LocalContext.current
+                    SettingsActionRow(
+                        icon = Icons.Outlined.Share,
+                        title = "Share App Download Link",
+                        subtitle = "Shares branded preview link for Android APK & Website",
+                        tint = Color(0xFF10B981),
+                        onClick = {
+                            val msg = "⚡ Marvel MCU Tracker — Track every MCU movie, series & special in story order with real-time cloud sync!\n\n" +
+                                "🤖 Download Android App (v${BuildConfig.VERSION_NAME}):\nhttps://shashwat0213.github.io/MARVEL-MCU-TRACKER/download.html\n\n" +
+                                "🌐 Open Website:\nhttps://shashwat0213.github.io/MARVEL-MCU-TRACKER/"
+                            runCatching {
+                                val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(android.content.Intent.EXTRA_TEXT, msg)
+                                }
+                                shareAppCtx.startActivity(android.content.Intent.createChooser(send, "Share MCU Tracker"))
+                            }
+                        }
                     )
                     HorizontalDivider(color = palette.border.copy(alpha = 0.35f))
                     SettingsActionRow(

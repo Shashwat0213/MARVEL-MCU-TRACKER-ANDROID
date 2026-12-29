@@ -97,6 +97,7 @@ fun SmoothCatalogScreen(
     filteredMovies: List<Movie>,
     onSearch: (String) -> Unit,
     onFilter: (MovieFilter) -> Unit,
+    onCategoryFilter: (String?) -> Unit = {},
     onSort: (MovieSort) -> Unit,
     onRefresh: () -> Unit,
     onOpenMovie: (Movie) -> Unit,
@@ -191,10 +192,10 @@ fun SmoothCatalogScreen(
                     }
                 }
 
-                // Compact filter chips row
+                // Compact filter chips row (Unwatched surfaced right after All + PRE-MCU + dynamic custom categories)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     items(MovieFilter.entries, key = { it.name }) { filter ->
-                        val selected = filter == state.filter
+                        val selected = state.activeCategoryFilter == null && filter == state.filter
                         Surface(
                             onClick = { onFilter(filter) },
                             shape = RoundedCornerShape(10.dp),
@@ -203,6 +204,24 @@ fun SmoothCatalogScreen(
                         ) {
                             Text(
                                 text = filterLabel(filter),
+                                color = if (selected) Color(0xFF05070D) else palette.muted,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
+                    val extraCats = state.customCategories.filterNot { it.equals("pre-mcu", ignoreCase = true) }
+                    items(extraCats, key = { "cat_$it" }) { cat ->
+                        val selected = state.activeCategoryFilter.equals(cat, ignoreCase = true)
+                        Surface(
+                            onClick = { onCategoryFilter(if (selected) null else cat) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) palette.accent else palette.card,
+                            border = BorderStroke(1.dp, if (selected) Color.Transparent else palette.border)
+                        ) {
+                            Text(
+                                text = "🏷️ $cat",
                                 color = if (selected) Color(0xFF05070D) else palette.muted,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
@@ -337,12 +356,13 @@ fun SmoothCatalogScreen(
 
 private fun filterLabel(filter: MovieFilter): String = when (filter) {
     MovieFilter.ALL -> "🎬 All"
+    MovieFilter.UNWATCHED -> "⏳ Unwatched"
+    MovieFilter.WATCHED -> "✅ Watched"
+    MovieFilter.FAVORITES -> "❤️ Favorites"
     MovieFilter.MOVIE -> "🎬 Movies"
     MovieFilter.SERIES -> "📺 Series"
     MovieFilter.SPECIAL -> "⭐ Specials"
-    MovieFilter.WATCHED -> "✅ Watched"
-    MovieFilter.UNWATCHED -> "⏳ Unwatched"
-    MovieFilter.FAVORITES -> "❤️ Favorites"
+    MovieFilter.PRE_MCU -> "🛡️ PRE-MCU"
     MovieFilter.DROPPED -> "🗑️ Dropped"
 }
 

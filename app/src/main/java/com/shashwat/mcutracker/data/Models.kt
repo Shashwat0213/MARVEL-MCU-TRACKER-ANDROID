@@ -11,12 +11,12 @@ enum class HeroThemeKey(
     val posterSubtitle: String,
     val posterUrl: String
 ) {
-    STARK(
-        displayName = "Stark",
-        emoji = "🤖",
-        posterTitle = "Iron Man",
-        posterSubtitle = "Stark Tech • Phase 1",
-        posterUrl = "https://image.tmdb.org/t/p/w500/78lPtwv72eTNqFW9COBYI0dWDJa.jpg"
+    CAP(
+        displayName = "Cap",
+        emoji = "🛡️",
+        posterTitle = "Captain America",
+        posterSubtitle = "Shield Tech • Phase 1",
+        posterUrl = "https://image.tmdb.org/t/p/w500/vSNxAJTlD0r02V9sPYpOjqDZXUK.jpg"
     ),
     ASGARD(
         displayName = "Asgard",
@@ -51,7 +51,7 @@ enum class HeroThemeKey(
         emoji = "☠️",
         posterTitle = "Avengers: Doomsday",
         posterSubtitle = "Doomsday • Phase 6",
-        posterUrl = "https://image.tmdb.org/t/p/w500/8cdWjvZQUExUUTzyp4t6EDMubfO.jpg"
+        posterUrl = "https://images.flickdirect.com/movies/avengers-doomsday/avengers-doomsday-poster.jpg"
     ),
     SPIDERVERSE(
         displayName = "Spider-Verse",
@@ -59,7 +59,28 @@ enum class HeroThemeKey(
         posterTitle = "Spider-Man",
         posterSubtitle = "Spider-Verse • Phase 4",
         posterUrl = "https://image.tmdb.org/t/p/w500/1g0dhYtq4irTY1GPXvft6k4YLjm.jpg"
-    )
+    ),
+    DEADPOOL(
+        displayName = "Deadpool",
+        emoji = "⚔️",
+        posterTitle = "Deadpool & Wolverine",
+        posterSubtitle = "Merc Crimson • Multiverse",
+        posterUrl = "https://image.tmdb.org/t/p/w500/8cdWjvZQUExUUTzyp4t6EDMubfO.jpg"
+    ),
+    LOKI(
+        displayName = "Loki TVA",
+        emoji = "⌛",
+        posterTitle = "Loki",
+        posterSubtitle = "TVA Timeline • Phase 4-5",
+        posterUrl = "https://image.tmdb.org/t/p/w500/voHUmluYmKyleFkTu3lOXQG702u.jpg"
+    );
+
+    companion object {
+        fun fromConfigKey(raw: String?): HeroThemeKey? {
+            val clean = raw?.trim()?.lowercase() ?: return null
+            return entries.firstOrNull { it.name.equals(clean, ignoreCase = true) }
+        }
+    }
 }
 
 @Immutable
@@ -88,7 +109,8 @@ data class AuthSession(
 data class Movie(
     val id: String = "",
     val title: String = "",
-    val type: String = "movie", // movie | series | special
+    val type: String = "movie", // movie | series | special | pre-mcu
+    val category: String = "",
     val year: Int? = null,
     val releaseDate: String = "",
     val rating: Double = 0.0,
@@ -116,10 +138,18 @@ data class Movie(
         get() = genres.split(",").map { it.trim() }.filter { it.isNotEmpty() }
 
     val typeBadge: String
-        get() = when (type) {
-            "series" -> "📺 WEB SERIES"
-            "special" -> "⭐ SPECIAL"
-            else -> "🎬 MOVIE"
+        get() = buildString {
+            append(
+                when (type) {
+                    "series" -> "📺 WEB SERIES"
+                    "special" -> "⭐ SPECIAL"
+                    "pre-mcu" -> "🛡️ PRE-MCU"
+                    else -> "🎬 MOVIE"
+                }
+            )
+            if (category.isNotBlank() && !category.equals(type, ignoreCase = true)) {
+                append(" • ${category.uppercase()}")
+            }
         }
 }
 
@@ -132,7 +162,17 @@ data class ReleaseTimer(
     val poster: String = "",
     val subtitle: String = "",
     val isConfig: Boolean = false,
-    val hideDefault: Boolean = false
+    val hideDefault: Boolean = false,
+    val defaultTheme: String = "",
+    val customCategories: List<String> = emptyList()
+)
+
+@Immutable
+@Serializable
+data class AppConfigDoc(
+    val hideDefault: Boolean = false,
+    val defaultTheme: String = "cap",
+    val customCategories: List<String> = emptyList()
 )
 
 @Immutable
@@ -198,12 +238,13 @@ data class TmdbDetails(
 
 enum class MovieFilter(val label: String) {
     ALL("All"),
+    UNWATCHED("Unwatched"),
+    WATCHED("Watched"),
+    FAVORITES("Favorites"),
     MOVIE("Movies"),
     SERIES("Series"),
     SPECIAL("Specials"),
-    WATCHED("Watched"),
-    UNWATCHED("Unwatched"),
-    FAVORITES("Favorites"),
+    PRE_MCU("PRE-MCU"),
     DROPPED("Dropped")
 }
 

@@ -184,20 +184,29 @@ class FirestoreClient(private val http: OkHttpClient) {
         deleteDocument("movies/${enc(movieId)}", idToken)
     }
 
-    /* ═══════════ TIMERS ═══════════ */
-    suspend fun fetchTimers(idToken: String? = null): Pair<List<ReleaseTimer>, Boolean> =
+    /* ═══════════ TIMERS & GLOBAL CONFIG ═══════════ */
+    suspend fun fetchTimers(idToken: String? = null): Pair<List<ReleaseTimer>, Boolean> {
+        val (timers, cfg) = fetchTimersWithConfig(idToken)
+        return timers to cfg.hideDefault
+    }
+
+    suspend fun fetchTimersWithConfig(idToken: String? = null): Pair<List<ReleaseTimer>, AppConfigDoc> =
         withContext(Dispatchers.IO) {
-            var hideDefault = false
+            var config = AppConfigDoc()
             val timers = mutableListOf<ReleaseTimer>()
             listAllDocuments("timers", idToken).forEach { doc ->
                 val timer = FirestoreCodec.parseTimer(doc)
                 if (timer.id == AppConfig.TIMER_CONFIG_ID || timer.isConfig) {
-                    hideDefault = timer.hideDefault
+                    config = AppConfigDoc(
+                        hideDefault = timer.hideDefault,
+                        defaultTheme = timer.defaultTheme.ifBlank { "cap" },
+                        customCategories = timer.customCategories
+                    )
                 } else {
                     timers.add(timer)
                 }
             }
-            timers to hideDefault
+            timers to config
         }
 
     suspend fun getTimer(timerId: String, idToken: String): ReleaseTimer? = withContext(Dispatchers.IO) {
@@ -223,7 +232,50 @@ class FirestoreClient(private val http: OkHttpClient) {
                 }
             )
         }
-        patchDocument("timers/${enc(AppConfig.TIMER_CONFIG_ID)}", body, idToken)
+        patchDocument(
+            "timers/${enc(AppConfig.TIMER_CONFIG_ID)}",
+            body,
+            idToken,
+            listOf("isConfig", "hideDefault", "updatedAt")
+        )
+    }
+
+    suspend fun setDefaultTheme(themeKey: String, idToken: String) = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put(
+                "fields",
+                buildJsonObject {
+                    put("isConfig", FirestoreCodec.boolValue(true))
+                    put("defaultTheme", FirestoreCodec.stringValue(themeKey))
+                    put("updatedAt", FirestoreCodec.timestampNow())
+                }
+            )
+        }
+        patchDocument(
+            "timers/${enc(AppConfig.TIMER_CONFIG_ID)}",
+            body,
+            idToken,
+            listOf("isConfig", "defaultTheme", "updatedAt")
+        )
+    }
+
+    suspend fun setCustomCategories(categories: List<String>, idToken: String) = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put(
+                "fields",
+                buildJsonObject {
+                    put("isConfig", FirestoreCodec.boolValue(true))
+                    put("customCategories", FirestoreCodec.stringArrayValue(categories))
+                    put("updatedAt", FirestoreCodec.timestampNow())
+                }
+            )
+        }
+        patchDocument(
+            "timers/${enc(AppConfig.TIMER_CONFIG_ID)}",
+            body,
+            idToken,
+            listOf("isConfig", "customCategories", "updatedAt")
+        )
     }
 
     /* ═══════════ USERS & ROLES ═══════════ */

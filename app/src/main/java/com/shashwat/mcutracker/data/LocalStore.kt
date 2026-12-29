@@ -24,10 +24,32 @@ class LocalStore(context: Context) {
 
     var heroTheme: HeroThemeKey
         get() {
-            val saved = prefs.getString(KEY_THEME, HeroThemeKey.STARK.name)
-            return HeroThemeKey.entries.firstOrNull { it.name == saved } ?: HeroThemeKey.STARK
+            val saved = prefs.getString(KEY_THEME, HeroThemeKey.CAP.name)
+            return if (saved.equals("STARK", ignoreCase = true)) {
+                HeroThemeKey.CAP
+            } else {
+                HeroThemeKey.entries.firstOrNull { it.name == saved } ?: HeroThemeKey.CAP
+            }
         }
         set(value) = prefs.edit().putString(KEY_THEME, value.name).apply()
+
+    var heroThemeManual: Boolean
+        get() = prefs.getBoolean(KEY_THEME_MANUAL, false)
+        set(value) = prefs.edit().putBoolean(KEY_THEME_MANUAL, value).apply()
+
+    var defaultTheme: HeroThemeKey
+        get() {
+            val saved = prefs.getString(KEY_DEFAULT_THEME, HeroThemeKey.CAP.name)
+            return HeroThemeKey.fromConfigKey(saved) ?: HeroThemeKey.CAP
+        }
+        set(value) = prefs.edit().putString(KEY_DEFAULT_THEME, value.name.lowercase()).apply()
+
+    var customCategories: List<String>
+        get() {
+            val raw = prefs.getString(KEY_CUSTOM_CATEGORIES, null) ?: return emptyList()
+            return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+        }
+        set(value) = prefs.edit().putString(KEY_CUSTOM_CATEGORIES, json.encodeToString(value)).apply()
 
     var lightMode: Boolean
         get() = prefs.getBoolean(KEY_LIGHT_MODE, false)
@@ -112,6 +134,9 @@ class LocalStore(context: Context) {
         const val KEY_VISITED = "visited"
         const val KEY_GUEST_NAME = "guest_name"
         const val KEY_THEME = "hero_theme"
+        const val KEY_THEME_MANUAL = "hero_theme_manual"
+        const val KEY_DEFAULT_THEME = "admin_default_theme"
+        const val KEY_CUSTOM_CATEGORIES = "custom_categories"
         const val KEY_LIGHT_MODE = "light_mode"
         const val KEY_SOUND_ENABLED = "sound_enabled"
         const val KEY_NOTIFICATIONS_ENABLED = "notifications_enabled"

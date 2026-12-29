@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
@@ -75,9 +76,11 @@ import com.shashwat.mcutracker.data.AdminTab
 import com.shashwat.mcutracker.data.AppConfig
 import com.shashwat.mcutracker.data.AppUser
 import com.shashwat.mcutracker.data.FeedbackItem
+import com.shashwat.mcutracker.data.HeroThemeKey
 import com.shashwat.mcutracker.data.Movie
 import com.shashwat.mcutracker.data.ReleaseTimer
 import com.shashwat.mcutracker.data.TmdbSearchItem
+import com.shashwat.mcutracker.ui.theme.heroPalette
 import com.shashwat.mcutracker.ui.components.InitialAvatar
 import com.shashwat.mcutracker.ui.components.McuProgressBar
 import com.shashwat.mcutracker.ui.components.StatTile
@@ -248,6 +251,7 @@ private fun AdminAddEditMovieTab(state: MainUiState, vm: MainViewModel) {
     var releaseDate by remember { mutableStateOf("") }
     var rating by remember { mutableStateOf("") }
     var runtime by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf("") }
     var phase by remember { mutableStateOf("Phase 1") }
     var importance by remember { mutableStateOf("Important") }
     var timelineSlot by remember { mutableStateOf("") }
@@ -265,7 +269,7 @@ private fun AdminAddEditMovieTab(state: MainUiState, vm: MainViewModel) {
     val editingOriginalId = state.editingMovie?.id
 
     fun clearForm() {
-        id = ""; title = ""; type = "movie"; year = ""; releaseDate = ""
+        id = ""; title = ""; type = "movie"; category = ""; year = ""; releaseDate = ""
         rating = ""; runtime = ""; phase = "Phase 1"; importance = "Important"
         timelineSlot = ""; poster = ""; backdrop = ""; trailer = ""
         downloadUrl = ""; watchUrl = ""; cast = ""; genres = ""; description = ""
@@ -277,6 +281,7 @@ private fun AdminAddEditMovieTab(state: MainUiState, vm: MainViewModel) {
             id = m.id
             title = m.title
             type = m.type.ifBlank { "movie" }
+            category = m.category
             year = m.year?.toString().orEmpty()
             releaseDate = m.releaseDate
             rating = if (m.rating > 0) m.rating.toString() else ""
@@ -318,6 +323,7 @@ private fun AdminAddEditMovieTab(state: MainUiState, vm: MainViewModel) {
         id = id.trim(),
         title = title.trim(),
         type = type,
+        category = category.trim(),
         year = year.trim().toIntOrNull(),
         releaseDate = releaseDate.trim(),
         rating = rating.trim().toDoubleOrNull() ?: 0.0,
@@ -475,13 +481,36 @@ private fun AdminAddEditMovieTab(state: MainUiState, vm: MainViewModel) {
             )
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("movie" to "Movie", "series" to "Series", "special" to "Special").forEach { (k, label) ->
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(
+                    listOf("movie" to "Movie", "series" to "Series", "special" to "Special", "pre-mcu" to "🛡️ PRE-MCU")
+                ) { (k, label) ->
                     FilterChip(
                         selected = type == k,
                         onClick = { type = k },
                         label = { Text(label) }
                     )
+                }
+            }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    value = category,
+                    onValueChange = { category = it },
+                    label = { Text("Category / Collection (e.g. PRE-MCU, X-Men)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                val quickCats = (listOf("PRE-MCU") + state.customCategories).distinct()
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(quickCats, key = { "qc_$it" }) { qc ->
+                        FilterChip(
+                            selected = category.equals(qc, ignoreCase = true),
+                            onClick = { category = if (category.equals(qc, ignoreCase = true)) "" else qc },
+                            label = { Text(qc, fontSize = 11.sp) }
+                        )
+                    }
                 }
             }
         }
@@ -740,6 +769,9 @@ private fun AdminTimersTab(state: MainUiState, vm: MainViewModel) {
     var title by remember { mutableStateOf("") }
     var subtitle by remember { mutableStateOf("") }
     var poster by remember { mutableStateOf("") }
+    var timerTmdbType by remember { mutableStateOf("movie") }
+    var timerTmdbQuery by remember { mutableStateOf("") }
+    var newCategoryName by remember { mutableStateOf("") }
     var selectedDateTime by remember {
         mutableStateOf(LocalDateTime.now(istZone).plusDays(7).withSecond(0).withNano(0))
     }
@@ -749,9 +781,10 @@ private fun AdminTimersTab(state: MainUiState, vm: MainViewModel) {
     val editing = state.editingTimer
 
     fun clearTimerForm() {
-        title = ""; subtitle = ""; poster = ""
+        title = ""; subtitle = ""; poster = ""; timerTmdbQuery = ""
         selectedDateTime = LocalDateTime.now(istZone).plusDays(7).withSecond(0).withNano(0)
         vm.clearEditingTimer()
+        vm.clearTimerTmdbResults()
     }
 
     LaunchedEffect(editing?.id) {
@@ -874,6 +907,189 @@ private fun AdminTimersTab(state: MainUiState, vm: MainViewModel) {
                         checked = !state.hideDefaultTimer,
                         onCheckedChange = { vm.toggleDefaultCountdown() }
                     )
+                }
+            }
+        }
+
+        // Global Default Theme (App & Website)
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "GLOBAL DEFAULT THEME (APP & WEB)",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 1.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        "Applied to users who haven't manually picked a theme. Users can still switch anytime.",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        items(HeroThemeKey.entries, key = { "def_${it.name}" }) { theme ->
+                            val selected = theme == state.defaultTheme
+                            val p = heroPalette(theme, false)
+                            Surface(
+                                onClick = { vm.saveGlobalDefaultTheme(theme) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) p.glow else MaterialTheme.colorScheme.surfaceVariant,
+                                border = BorderStroke(if (selected) 1.5.dp else 1.dp, if (selected) p.accent else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                            ) {
+                                Text(
+                                    "${theme.emoji} ${theme.displayName}${if (selected) " ✓" else ""}",
+                                    color = if (selected) p.accent2 else MaterialTheme.colorScheme.onSurface,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Custom Categories Manager (PRE-MCU built-in + custom collections)
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "CUSTOM CATEGORIES / COLLECTIONS",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 1.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        "PRE-MCU is built-in. Create extra collections like X-Men, Sony-Verse, or Defenders.",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = newCategoryName,
+                            onValueChange = { newCategoryName = it },
+                            label = { Text("New category name") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                vm.addCustomCategory(newCategoryName)
+                                newCategoryName = ""
+                            }
+                        ) {
+                            Icon(Icons.Outlined.Add, contentDescription = "Add category")
+                        }
+                    }
+                    if (state.customCategories.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(state.customCategories, key = { "cc_$it" }) { cat ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp)
+                                    ) {
+                                        Text("🏷️ $cat", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        IconButton(
+                                            onClick = { vm.deleteCustomCategory(cat) },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Close,
+                                                contentDescription = "Delete $cat",
+                                                modifier = Modifier.size(14.dp),
+                                                tint = MaterialTheme.colorScheme.error
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // TMDB Auto-Fill for Release Timer
+        item {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "TMDB TIMER AUTO-FILL",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 1.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = timerTmdbType == "movie",
+                            onClick = { timerTmdbType = "movie" },
+                            label = { Text("Movie") }
+                        )
+                        FilterChip(
+                            selected = timerTmdbType == "tv",
+                            onClick = { timerTmdbType = "tv" },
+                            label = { Text("Series / TV") }
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = timerTmdbQuery,
+                            onValueChange = { timerTmdbQuery = it },
+                            label = { Text("Search upcoming title on TMDB") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = { vm.searchTmdbForTimer(timerTmdbType, timerTmdbQuery) },
+                            enabled = !state.timerTmdbBusy
+                        ) {
+                            Icon(Icons.Outlined.Search, contentDescription = "Search TMDB")
+                        }
+                    }
+                    if (state.timerTmdbStatus.isNotBlank()) {
+                        Text(state.timerTmdbStatus, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (state.timerTmdbResults.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(state.timerTmdbResults) { item ->
+                                TmdbResultCard(item) {
+                                    vm.fillTimerFromTmdb(timerTmdbType, item) { d ->
+                                        title = d.title
+                                        poster = d.poster
+                                        if (subtitle.isBlank()) {
+                                            subtitle = if (timerTmdbType == "tv") "UPCOMING SERIES" else "UPCOMING MOVIE"
+                                        }
+                                        if (d.releaseDate.isNotBlank()) {
+                                            runCatching {
+                                                LocalDate.parse(d.releaseDate).atStartOfDay()
+                                            }.getOrNull()?.let { selectedDateTime = it }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

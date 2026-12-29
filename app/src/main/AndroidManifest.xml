@@ -41,6 +41,24 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Deep link from shared movie URLs (opens exact movie in-app) -->
+            <intent-filter android:autoVerify="false">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="shashwat0213.github.io"
+                    android:pathPrefix="/MARVEL-MCU-TRACKER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="mcutracker"
+                    android:host="movie" />
+            </intent-filter>
         </activity>
 
         <!-- FileProvider for opening downloaded files & installing OTA update APKs -->

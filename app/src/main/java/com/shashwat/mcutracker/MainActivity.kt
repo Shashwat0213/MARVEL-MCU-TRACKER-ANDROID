@@ -68,6 +68,16 @@ class MainActivity : ComponentActivity() {
         if (openTab == "downloads") {
             vm.setTab(com.shashwat.mcutracker.data.MainTab.DOWNLOADS)
         }
+        val data = intent?.data ?: return
+        val movieId = when {
+            data.scheme == "mcutracker" && data.host == "movie" ->
+                data.getQueryParameter("id")?.trim().orEmpty()
+                    .ifBlank { data.lastPathSegment?.trim().orEmpty() }
+            else -> data.getQueryParameter("movie")?.trim().orEmpty()
+        }
+        if (movieId.isNotBlank()) {
+            vm.handleDeepLinkMovie(movieId)
+        }
     }
 
     override fun onDestroy() {

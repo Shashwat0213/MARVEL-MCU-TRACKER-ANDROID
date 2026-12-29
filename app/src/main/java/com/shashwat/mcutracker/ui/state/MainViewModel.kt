@@ -78,7 +78,10 @@ data class MainUiState(
     val guestName: String = "Guest",
     val authBusy: Boolean = false,
     val authError: String = "",
-    val heroTheme: HeroThemeKey = HeroThemeKey.STARK,
+    val heroTheme: HeroThemeKey = HeroThemeKey.CAP,
+    val defaultTheme: HeroThemeKey = HeroThemeKey.CAP,
+    val customCategories: List<String> = emptyList(),
+    val activeCategoryFilter: String? = null,
     val lightMode: Boolean = false,
     val soundEnabled: Boolean = true,
     val notificationsEnabled: Boolean = true,
@@ -91,6 +94,7 @@ data class MainUiState(
     val hideDefaultTimer: Boolean = false,
     val tracker: TrackerState = TrackerState(),
     val syncStatus: String = "Local",
+    val syncErrorDetail: String = "",
     val searchQuery: String = "",
     val filter: MovieFilter = MovieFilter.ALL,
     val sort: MovieSort = MovieSort.STORY_ORDER,
@@ -108,6 +112,9 @@ data class MainUiState(
     val tmdbResults: List<TmdbSearchItem> = emptyList(),
     val tmdbStatus: String = "",
     val tmdbBusy: Boolean = false,
+    val timerTmdbResults: List<TmdbSearchItem> = emptyList(),
+    val timerTmdbStatus: String = "",
+    val timerTmdbBusy: Boolean = false,
     val tmdbPrefill: TmdbDetails? = null,
     val editingMovie: Movie? = null,
     val editingTimer: ReleaseTimer? = null
@@ -158,6 +165,7 @@ data class MainUiState(
     val filteredMovies: List<Movie>
         get() {
             val q = searchQuery.trim().lowercase()
+            val catFilter = activeCategoryFilter?.trim()?.takeIf { it.isNotEmpty() }
             val list = movies.filter { m ->
                 val matchesSearch = q.isEmpty() ||
                     m.title.lowercase().contains(q) ||
@@ -165,13 +173,17 @@ data class MainUiState(
                     m.cast.lowercase().contains(q) ||
                     m.genres.lowercase().contains(q) ||
                     m.phase.lowercase().contains(q) ||
+                    m.category.lowercase().contains(q) ||
                     (m.year?.toString()?.contains(q) == true)
 
-                val matchesFilter = when (filter) {
+                val matchesFilter = if (catFilter != null) {
+                    m.category.equals(catFilter, ignoreCase = true)
+                } else when (filter) {
                     MovieFilter.ALL -> true
                     MovieFilter.MOVIE -> m.type == "movie" || m.type.isBlank()
                     MovieFilter.SERIES -> m.type == "series"
                     MovieFilter.SPECIAL -> m.type == "special"
+                    MovieFilter.PRE_MCU -> m.type == "pre-mcu" || m.category.contains("pre-mcu", ignoreCase = true)
                     MovieFilter.WATCHED -> tracker.watched[m.id] == true
                     MovieFilter.UNWATCHED -> tracker.watched[m.id] != true && tracker.dropped[m.id] != true
                     MovieFilter.FAVORITES -> tracker.favorites[m.id] == true
@@ -231,6 +243,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _state = MutableStateFlow(
         MainUiState(
             heroTheme = store.heroTheme,
+            defaultTheme = store.defaultTheme,
+            customCategories = store.customCategories,
             lightMode = store.lightMode,
             soundEnabled = store.soundEnabled,
             notificationsEnabled = store.notificationsEnabled,
@@ -247,10 +261,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var timersListener: ListenerRegistration? = null
     private var trackerListener: ListenerRegistration? = null
     private var tmdbSeq = 0
+    private var timerTmdbSeq = 0
     private var cloudReadyUid: String? = null
     private var initialMoviesSnapshotHandled = false
     private var initialTimersSnapshotHandled = false
     private var lastActiveTimerId: String? = null
+    private var pendingDeepLinkMovieId: String? = null
 
     init {
         SoundFx.enabled = store.soundEnabled
@@ -441,10 +457,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isGuest = false,
                 showAuthScreen = false,
                 authBusy = false,
-                syncStatus = "Loading cloud…"
+                syncStatus = "Loading cloud…",
+                syncErrorDetail = ""
             )
         }
         attachTrackerListener(full.uid)
+        tryOpenPendingDeepLink()
         if (showWelcomeToast) {
             SoundFx.success()
             toast("✓ Signed in as ${full.shownName}")
@@ -497,6 +515,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         initialMoviesSnapshotHandled = true
                     }
                     _state.update { it.copy(movies = parsed, isLoadingMovies = false, moviesError = null) }
+                    tryOpenPendingDeepLink()
                 }
 
             timersListener?.remove()
@@ -504,12 +523,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .addSnapshotListener { snapshot, error ->
                     if (error != null || snapshot == null) return@addSnapshotListener
                     var hideDefault = false
+                    var cfgDefaultTheme = store.defaultTheme
+                    var cfgCustomCategories = store.customCategories
                     val timers = mutableListOf<ReleaseTimer>()
                     snapshot.documents.forEach { doc ->
                         val data = doc.data ?: return@forEach
                         val isConfig = data["isConfig"] as? Boolean ?: false
                         if (doc.id == AppConfig.TIMER_CONFIG_ID || isConfig) {
                             hideDefault = data["hideDefault"] as? Boolean ?: false
+                            HeroThemeKey.fromConfigKey(data["defaultTheme"] as? String)?.let {
+                                cfgDefaultTheme = it
+                            }
+                            val rawCats = data["customCategories"] as? List<*>
+                            if (rawCats != null) {
+                                cfgCustomCategories = rawCats.mapNotNull { it?.toString()?.trim() }
+                                    .filter { it.isNotEmpty() }
+                                    .distinct()
+                            }
                         } else {
                             timers.add(
                                 ReleaseTimer(
@@ -524,9 +554,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     viewModelScope.launch(Dispatchers.IO) {
                         store.saveTimersCache(timers, hideDefault)
+                        store.defaultTheme = cfgDefaultTheme
+                        store.customCategories = cfgCustomCategories
+                        if (!store.heroThemeManual) {
+                            store.heroTheme = cfgDefaultTheme
+                        }
                     }
                     val prevTimerId = lastActiveTimerId
-                    _state.update { it.copy(timers = timers, hideDefaultTimer = hideDefault) }
+                    _state.update {
+                        it.copy(
+                            timers = timers,
+                            hideDefaultTimer = hideDefault,
+                            defaultTheme = cfgDefaultTheme,
+                            customCategories = cfgCustomCategories,
+                            heroTheme = if (!store.heroThemeManual) cfgDefaultTheme else it.heroTheme
+                        )
+                    }
                     val newTimer = _state.value.activeCountdownTimer
                     if (initialTimersSnapshotHandled && newTimer != null && newTimer.id != prevTimerId) {
                         NotificationHelper.showUpdateNotification(
@@ -544,12 +587,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun attachTrackerListener(uid: String) {
         trackerListener?.remove()
+        trackerListener = null
         cloudReadyUid = null
+
+        // If restored via REST without live FirebaseAuth SDK user, sync cleanly via REST token
+        // instead of attaching an unauthenticated listener that triggers PERMISSION_DENIED.
+        if (runCatching { fbAuth.currentUser }.getOrNull() == null) {
+            viewModelScope.launch {
+                runCatching {
+                    val valid = ensureValidSession()
+                    val cloudTracker = firestore.fetchTracker(uid, valid.idToken)
+                    val local = _state.value.tracker
+                    val localIsGuest = store.localOwnerUid.isEmpty()
+                    val merged = when {
+                        cloudTracker == null -> local
+                        localIsGuest && !local.isEmpty -> {
+                            val w = cloudTracker.watched + local.watched
+                            val f = cloudTracker.favorites + local.favorites
+                            val d = (cloudTracker.dropped + local.dropped).filterKeys { w[it] != true }
+                            TrackerState(w, f, d)
+                        }
+                        else -> cloudTracker
+                    }
+                    store.localOwnerUid = uid
+                    cloudReadyUid = uid
+                    withContext(Dispatchers.IO) { store.saveTracker(merged) }
+                    _state.update { it.copy(tracker = merged, syncStatus = "Synced", syncErrorDetail = "") }
+                    if (cloudTracker == null || (localIsGuest && !local.isEmpty)) {
+                        writeTrackerToFirestore(uid, merged)
+                    }
+                }.onFailure { err ->
+                    _state.update {
+                        it.copy(
+                            syncStatus = if (it.isOffline) "Offline (queued)" else "Sync error",
+                            syncErrorDetail = if (it.isOffline) "" else (err.message?.take(120) ?: "Auth session missing")
+                        )
+                    }
+                }
+            }
+            return
+        }
+
         runCatching {
             val ref = fbDb.collection("users").document(uid).collection("private").document("tracker")
             trackerListener = ref.addSnapshotListener { snapshot, error ->
                 if (error != null) {
-                    _state.update { it.copy(syncStatus = if (it.isOffline) "Offline (queued)" else "Sync error") }
+                    val detail = error.message?.take(120).orEmpty()
+                    _state.update {
+                        it.copy(
+                            syncStatus = if (it.isOffline) "Offline (queued)" else "Sync error",
+                            syncErrorDetail = if (it.isOffline) "" else detail
+                        )
+                    }
                     return@addSnapshotListener
                 }
                 val isFromCache = snapshot?.metadata?.isFromCache == true
@@ -586,7 +675,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _state.update {
                         it.copy(
                             tracker = merged,
-                            syncStatus = if (hasPending) "Syncing…" else if (isFromCache) "Offline (cached)" else "Synced"
+                            syncStatus = if (hasPending) "Syncing…" else if (isFromCache) "Offline (cached)" else "Synced",
+                            syncErrorDetail = ""
                         )
                     }
                     if (cloudTracker == null || (localIsGuest && !local.isEmpty)) {
@@ -598,13 +688,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _state.update {
                         it.copy(
                             tracker = cloudTracker,
-                            syncStatus = if (isFromCache) "Offline (cached)" else "Synced"
+                            syncStatus = if (isFromCache) "Offline (cached)" else "Synced",
+                            syncErrorDetail = ""
                         )
                     }
                 } else {
                     _state.update {
                         it.copy(
-                            syncStatus = if (hasPending) "Syncing…" else if (isFromCache) "Offline (cached)" else "Synced"
+                            syncStatus = if (hasPending) "Syncing…" else if (isFromCache) "Offline (cached)" else "Synced",
+                            syncErrorDetail = ""
                         )
                     }
                 }
@@ -613,6 +705,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun writeTrackerToFirestore(uid: String, state: TrackerState) {
+        if (runCatching { fbAuth.currentUser }.getOrNull() == null) {
+            viewModelScope.launch {
+                runCatching {
+                    val valid = ensureValidSession()
+                    firestore.saveTracker(uid, state, valid.idToken)
+                    _state.update { it.copy(syncStatus = "Synced", syncErrorDetail = "") }
+                }.onFailure { err ->
+                    _state.update {
+                        it.copy(
+                            syncStatus = if (it.isOffline) "Offline (queued)" else "Save failed",
+                            syncErrorDetail = if (it.isOffline) "" else err.message?.take(120).orEmpty()
+                        )
+                    }
+                }
+            }
+            return
+        }
         val data = mapOf(
             "watched" to state.watched.filterValues { it },
             "favorites" to state.favorites.filterValues { it },
@@ -623,10 +732,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             fbDb.collection("users").document(uid).collection("private").document("tracker")
                 .set(data)
                 .addOnSuccessListener {
-                    _state.update { it.copy(syncStatus = "Synced") }
+                    _state.update { it.copy(syncStatus = "Synced", syncErrorDetail = "") }
                 }
-                .addOnFailureListener {
-                    _state.update { it.copy(syncStatus = if (it.isOffline) "Offline (queued)" else "Save failed") }
+                .addOnFailureListener { err ->
+                    _state.update {
+                        it.copy(
+                            syncStatus = if (it.isOffline) "Offline (queued)" else "Save failed",
+                            syncErrorDetail = if (it.isOffline) "" else err.message?.take(120).orEmpty()
+                        )
+                    }
                 }
         }
     }
@@ -660,6 +774,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             id = id,
             title = asText(data["title"]).ifBlank { id },
             type = asText(data["type"]).ifBlank { "movie" },
+            category = asText(data["category"]),
             year = asInt(data["year"]),
             releaseDate = asText(data["releaseDate"]),
             rating = asDouble(data["rating"]),
@@ -777,11 +892,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isGuest = true,
                 showAuthScreen = false,
                 authError = "",
-                syncStatus = "Guest (Local)"
+                syncStatus = "Guest (Local)",
+                syncErrorDetail = ""
             )
         }
         SoundFx.click()
         toast("✓ Entered as Guest. Progress saves on this device.")
+        tryOpenPendingDeepLink()
+    }
+
+    fun handleDeepLinkMovie(movieId: String) {
+        val clean = movieId.trim()
+        if (clean.isEmpty()) return
+        pendingDeepLinkMovieId = clean
+        tryOpenPendingDeepLink()
+    }
+
+    private fun tryOpenPendingDeepLink() {
+        val targetId = pendingDeepLinkMovieId ?: return
+        val cur = _state.value
+        if (cur.isBooting) return
+        if (cur.movies.isEmpty()) return
+        if (cur.session == null && !cur.isGuest) {
+            _state.update { it.copy(showAuthScreen = true) }
+            toast("🔐 Sign in (or continue as Guest) to open this movie!")
+            return
+        }
+        val movie = cur.movies.firstOrNull { it.id == targetId }
+        pendingDeepLinkMovieId = null
+        if (movie != null) {
+            _state.update { it.copy(currentTab = MainTab.CATALOG, selectedMovie = movie) }
+        } else {
+            toast("Shared movie wasn't found in catalog.")
+        }
     }
 
     fun openSignInFromGuest() {
@@ -813,7 +956,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     showSettings = false,
                     selectedMovie = null,
                     currentTab = MainTab.HOME,
-                    syncStatus = "Signed out"
+                    syncStatus = "Signed out",
+                    syncErrorDetail = ""
                 )
             }
             toast("✓ Signed out")
@@ -827,6 +971,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /* ═══════════ PROFILE / THEME / SOUND / NOTIFICATIONS ═══════════ */
     fun setHeroTheme(key: HeroThemeKey) {
         store.heroTheme = key
+        store.heroThemeManual = true
         _state.update { it.copy(heroTheme = key) }
         SoundFx.click()
     }
@@ -947,6 +1092,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 withContext(Dispatchers.IO) { store.saveMoviesCache(movies) }
                 _state.update { it.copy(movies = movies, isLoadingMovies = false, moviesError = null) }
+                tryOpenPendingDeepLink()
             }.onFailure { err ->
                 _state.update {
                     it.copy(
@@ -962,9 +1108,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshTimers(silent: Boolean = false) {
         viewModelScope.launch {
             runCatching {
-                val (timers, hideDefault) = firestore.fetchTimers()
-                withContext(Dispatchers.IO) { store.saveTimersCache(timers, hideDefault) }
-                _state.update { it.copy(timers = timers, hideDefaultTimer = hideDefault) }
+                val (timers, cfg) = firestore.fetchTimersWithConfig()
+                val themeKey = HeroThemeKey.fromConfigKey(cfg.defaultTheme) ?: HeroThemeKey.CAP
+                withContext(Dispatchers.IO) {
+                    store.saveTimersCache(timers, cfg.hideDefault)
+                    store.defaultTheme = themeKey
+                    store.customCategories = cfg.customCategories
+                    if (!store.heroThemeManual) store.heroTheme = themeKey
+                }
+                _state.update {
+                    it.copy(
+                        timers = timers,
+                        hideDefaultTimer = cfg.hideDefault,
+                        defaultTheme = themeKey,
+                        customCategories = cfg.customCategories,
+                        heroTheme = if (!store.heroThemeManual) themeKey else it.heroTheme
+                    )
+                }
             }.onFailure {
                 if (!silent) toast("Could not refresh timers.")
             }
@@ -974,7 +1134,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setSearch(query: String) = _state.update { it.copy(searchQuery = query) }
     fun setFilter(filter: MovieFilter) {
         SoundFx.click()
-        _state.update { it.copy(filter = filter) }
+        _state.update { it.copy(filter = filter, activeCategoryFilter = null) }
+    }
+    fun setCategoryFilter(category: String?) {
+        SoundFx.click()
+        _state.update {
+            it.copy(
+                activeCategoryFilter = category,
+                filter = if (category != null) MovieFilter.ALL else it.filter
+            )
+        }
     }
     fun setSort(sort: MovieSort) {
         SoundFx.click()
@@ -1001,6 +1170,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun pushTrackerNow() {
         val session = _state.value.session ?: return
+        if (trackerListener == null || _state.value.syncErrorDetail.isNotBlank()) {
+            _state.update { it.copy(syncStatus = "Syncing…", syncErrorDetail = "") }
+            attachTrackerListener(session.uid)
+        }
         writeTrackerToFirestore(session.uid, _state.value.tracker)
     }
 
@@ -1317,12 +1490,149 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(adminBusy = true) }
             runCatching {
                 val valid = ensureValidSession()
-                val (timers, hideDefault) = firestore.fetchTimers(valid.idToken)
-                store.saveTimersCache(timers, hideDefault)
-                _state.update { it.copy(timers = timers, hideDefaultTimer = hideDefault, adminBusy = false) }
+                val (timers, cfg) = firestore.fetchTimersWithConfig(valid.idToken)
+                val themeKey = HeroThemeKey.fromConfigKey(cfg.defaultTheme) ?: HeroThemeKey.CAP
+                withContext(Dispatchers.IO) {
+                    store.saveTimersCache(timers, cfg.hideDefault)
+                    store.defaultTheme = themeKey
+                    store.customCategories = cfg.customCategories
+                }
+                _state.update {
+                    it.copy(
+                        timers = timers,
+                        hideDefaultTimer = cfg.hideDefault,
+                        defaultTheme = themeKey,
+                        customCategories = cfg.customCategories,
+                        adminBusy = false
+                    )
+                }
             }.onFailure { err ->
                 _state.update { it.copy(adminBusy = false) }
                 toast(err.message ?: "Could not load timers.")
+            }
+        }
+    }
+
+    fun searchTmdbForTimer(type: String, query: String) {
+        if (query.isBlank()) {
+            toast("Type a title to search TMDB.")
+            return
+        }
+        val seq = ++timerTmdbSeq
+        viewModelScope.launch {
+            _state.update { it.copy(timerTmdbBusy = true, timerTmdbStatus = "Searching TMDB…", timerTmdbResults = emptyList()) }
+            val hintJob = launch {
+                delay(3500)
+                if (seq == timerTmdbSeq && _state.value.timerTmdbBusy) {
+                    _state.update { it.copy(timerTmdbStatus = "Waking up Render backend (~50s on free tier)…") }
+                }
+            }
+            runCatching {
+                val valid = ensureValidSession()
+                val results = tmdbClient.search(type, query, valid.idToken)
+                hintJob.cancel()
+                if (seq != timerTmdbSeq) return@launch
+                _state.update {
+                    it.copy(
+                        timerTmdbBusy = false,
+                        timerTmdbResults = results,
+                        timerTmdbStatus = if (results.isEmpty()) "No TMDB results found." else ""
+                    )
+                }
+            }.onFailure { err ->
+                hintJob.cancel()
+                if (seq != timerTmdbSeq) return@launch
+                _state.update { it.copy(timerTmdbBusy = false, timerTmdbStatus = err.message ?: "TMDB search failed.") }
+                toast(err.message ?: "TMDB search failed.")
+            }
+        }
+    }
+
+    fun fillTimerFromTmdb(type: String, item: TmdbSearchItem, onFilled: (TmdbDetails) -> Unit) {
+        val seq = ++timerTmdbSeq
+        viewModelScope.launch {
+            _state.update { it.copy(timerTmdbBusy = true, timerTmdbStatus = "Loading release date for ${item.title}…") }
+            runCatching {
+                val valid = ensureValidSession()
+                val details = tmdbClient.details(type, item.id, valid.idToken)
+                if (seq != timerTmdbSeq) return@launch
+                _state.update { it.copy(timerTmdbBusy = false, timerTmdbStatus = "✓ Timer auto-filled from TMDB!") }
+                onFilled(details)
+                toast("✓ Timer auto-filled from TMDB")
+            }.onFailure { err ->
+                if (seq != timerTmdbSeq) return@launch
+                _state.update { it.copy(timerTmdbBusy = false, timerTmdbStatus = err.message ?: "Could not load details.") }
+                toast(err.message ?: "Could not load details.")
+            }
+        }
+    }
+
+    fun clearTimerTmdbResults() {
+        _state.update { it.copy(timerTmdbResults = emptyList(), timerTmdbStatus = "") }
+    }
+
+    fun saveGlobalDefaultTheme(theme: HeroThemeKey) {
+        viewModelScope.launch {
+            runCatching {
+                val valid = ensureValidSession()
+                firestore.setDefaultTheme(theme.name.lowercase(), valid.idToken)
+                withContext(Dispatchers.IO) {
+                    store.defaultTheme = theme
+                    if (!store.heroThemeManual) store.heroTheme = theme
+                }
+                _state.update {
+                    it.copy(
+                        defaultTheme = theme,
+                        heroTheme = if (!store.heroThemeManual) theme else it.heroTheme
+                    )
+                }
+                toast("✓ Global default theme set to ${theme.displayName}")
+            }.onFailure { err ->
+                toast(err.message ?: "Could not update default theme.")
+            }
+        }
+    }
+
+    fun addCustomCategory(rawName: String) {
+        val name = rawName.trim()
+        if (name.isEmpty()) {
+            toast("Enter a category name.")
+            return
+        }
+        if (_state.value.customCategories.any { it.equals(name, ignoreCase = true) }) {
+            toast("Category already exists.")
+            return
+        }
+        val next = _state.value.customCategories + name
+        viewModelScope.launch {
+            runCatching {
+                val valid = ensureValidSession()
+                firestore.setCustomCategories(next, valid.idToken)
+                withContext(Dispatchers.IO) { store.customCategories = next }
+                _state.update { it.copy(customCategories = next) }
+                toast("✓ Category \"$name\" added")
+            }.onFailure { err ->
+                toast(err.message ?: "Could not add category.")
+            }
+        }
+    }
+
+    fun deleteCustomCategory(name: String) {
+        val next = _state.value.customCategories.filterNot { it == name }
+        viewModelScope.launch {
+            runCatching {
+                val valid = ensureValidSession()
+                firestore.setCustomCategories(next, valid.idToken)
+                withContext(Dispatchers.IO) { store.customCategories = next }
+                _state.update {
+                    it.copy(
+                        customCategories = next,
+                        activeCategoryFilter = if (it.activeCategoryFilter == name) null else it.activeCategoryFilter
+                    )
+                }
+                toast("🗑️ Category \"$name\" removed")
+            }.onFailure { err ->
+                toast(err.message ?: "Could not remove category.")
             }
         }
     }

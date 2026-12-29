@@ -97,6 +97,7 @@ fun McuRootApp(
         state.movies,
         state.searchQuery,
         state.filter,
+        state.activeCategoryFilter,
         state.sort,
         state.tracker
     ) {
@@ -303,6 +304,7 @@ fun McuRootApp(
                                 filteredMovies = filteredMovies,
                                 onSearch = vm::setSearch,
                                 onFilter = vm::setFilter,
+                                onCategoryFilter = vm::setCategoryFilter,
                                 onSort = vm::setSort,
                                 onRefresh = { vm.refreshCatalog(silent = false) },
                                 onOpenMovie = vm::openMovie,

@@ -68,21 +68,21 @@ data class HeroPalette(
 
 // Exact values from website css/themes.css
 private val darkPalettes = mapOf(
-    HeroThemeKey.STARK to HeroPalette(
-        primary = Color(0xFFFBBF24),
+    HeroThemeKey.CAP to HeroPalette(
+        primary = Color(0xFF3B82F6),
         secondary = Color(0xFFEF4444),
-        accent = Color(0xFFFBBF24),
-        accent2 = Color(0xFFFCD34D),
-        glow = Color(0x4DFBBF24),
-        bg = Color(0xFF090A0F),
-        bg2 = Color(0xFF12141D),
-        card = Color(0xFF151822),
-        card2 = Color(0xFF1A1E2B),
-        text = Color(0xFFFFFFFF),
-        muted = Color(0xFF9CA3AF),
-        border = Color(0xFF334155),
-        gridLine = Color(0x0DFBBF24),
-        gold = Color(0xFFFBBF24)
+        accent = Color(0xFF60A5FA),
+        accent2 = Color(0xFF93C5FD),
+        glow = Color(0x4D3B82F6),
+        bg = Color(0xFF060B18),
+        bg2 = Color(0xFF0C152B),
+        card = Color(0xFF101C36),
+        card2 = Color(0xFF17274A),
+        text = Color(0xFFF8FAFC),
+        muted = Color(0xFF93C5FD),
+        border = Color(0xFF1E3A8A),
+        gridLine = Color(0x0D60A5FA),
+        gold = Color(0xFFE2E8F0)
     ),
     HeroThemeKey.ASGARD to HeroPalette(
         primary = Color(0xFF38BDF8),
@@ -180,11 +180,43 @@ private val darkPalettes = mapOf(
         border = Color(0xFF7F1D1D),
         gridLine = Color(0x0DEF4444),
         gold = Color(0xFFFBBF24)
+    ),
+    HeroThemeKey.DEADPOOL to HeroPalette(
+        primary = Color(0xFFDC2626),
+        secondary = Color(0xFFFACC15),
+        accent = Color(0xFFEF4444),
+        accent2 = Color(0xFFF87171),
+        glow = Color(0x4DDC2626),
+        bg = Color(0xFF0B0505),
+        bg2 = Color(0xFF160909),
+        card = Color(0xFF1E0D0D),
+        card2 = Color(0xFF2A1212),
+        text = Color(0xFFFEF2F2),
+        muted = Color(0xFFFCA5A5),
+        border = Color(0xFF7F1D1D),
+        gridLine = Color(0x0DDC2626),
+        gold = Color(0xFFFACC15)
+    ),
+    HeroThemeKey.LOKI to HeroPalette(
+        primary = Color(0xFF10B981),
+        secondary = Color(0xFFD97706),
+        accent = Color(0xFF34D399),
+        accent2 = Color(0xFFFBBF24),
+        glow = Color(0x4D10B981),
+        bg = Color(0xFF050E0B),
+        bg2 = Color(0xFF0B1C16),
+        card = Color(0xFF0F261E),
+        card2 = Color(0xFF16352A),
+        text = Color(0xFFECFDF5),
+        muted = Color(0xFF6EE7B7),
+        border = Color(0xFF065F46),
+        gridLine = Color(0x0D10B981),
+        gold = Color(0xFFFBBF24)
     )
 )
 
 fun heroPalette(key: HeroThemeKey, lightMode: Boolean = false): HeroPalette {
-    val base = darkPalettes[key] ?: darkPalettes.getValue(HeroThemeKey.STARK)
+    val base = darkPalettes[key] ?: darkPalettes.getValue(HeroThemeKey.CAP)
     if (!lightMode) return base
     // Light mode preserves selected hero accent exactly like css/themes.css body.light-mode
     return base.copy(
@@ -200,7 +232,7 @@ fun heroPalette(key: HeroThemeKey, lightMode: Boolean = false): HeroPalette {
     )
 }
 
-val LocalHeroPalette = staticCompositionLocalOf { heroPalette(HeroThemeKey.STARK, false) }
+val LocalHeroPalette = staticCompositionLocalOf { heroPalette(HeroThemeKey.CAP, false) }
 
 private fun buildColorScheme(p: HeroPalette): ColorScheme {
     return if (p.isLight) {
