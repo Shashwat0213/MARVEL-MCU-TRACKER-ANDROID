@@ -95,11 +95,11 @@ jobs:
             TAG="debug-latest"
             if gh release view "$TAG" >/dev/null 2>&1; then
               gh release upload "$TAG" marvel-mcu-tracker-debug.apk --clobber
-              gh release edit "$TAG" --notes "Latest optimized v1.6.0 APK built from \`main\` (${GITHUB_SHA::7}). Signed with fixed keystore so Google Sign-In works & updates install seamlessly."
+              gh release edit "$TAG" --notes "Latest optimized v1.6.1 APK built from \`main\` (${GITHUB_SHA::7}). Signed with fixed keystore so Google Sign-In works & updates install seamlessly."
             else
               gh release create "$TAG" marvel-mcu-tracker-debug.apk \
                 --title "Latest APK" \
                 --prerelease \
-                --notes "Latest optimized v1.6.0 APK built from \`main\` (${GITHUB_SHA::7})."
+                --notes "Latest optimized v1.6.1 APK built from \`main\` (${GITHUB_SHA::7})."
             fi
           fi

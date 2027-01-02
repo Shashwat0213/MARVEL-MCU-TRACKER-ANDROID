@@ -203,96 +203,206 @@ fun MovieDetailDialog(
 
                     HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
 
-                    // Action buttons matching exact website order:
-                    // Trailer -> Watch Now -> Download -> Mark Watched -> Favorite -> Drop Movie
+                    // Clean, fixed professional button layout (zero jumping on state toggles):
+                    // Row 1 (Primary Media):   [ ▶ Watch Now ]  |  [ ⬇ Download ]
+                    // Row 2 (Trailer & Track): [ ▶ Trailer ]    |  [ ✓ Mark Watched / Watched ]
+                    // Row 3 (Secondary):       [ ♡ Favorite ]   |  [ 🗑️ Drop ]  |  [ 📤 Share ]
                     val trailer = AppConfig.safeUrl(movie.trailer)
                     val watch = AppConfig.safeUrl(movie.watchUrl)
                     val download = AppConfig.safeUrl(movie.downloadUrl)
                     val context = androidx.compose.ui.platform.LocalContext.current
+                    val toolbarColorInt = androidx.compose.ui.graphics.Color(
+                        palette.card.red,
+                        palette.card.green,
+                        palette.card.blue,
+                        palette.card.alpha
+                    ).let { c ->
+                        android.graphics.Color.argb(
+                            (c.alpha * 255).toInt(),
+                            (c.red * 255).toInt(),
+                            (c.green * 255).toInt(),
+                            (c.blue * 255).toInt()
+                        )
+                    }
 
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (trailer.isNotBlank()) {
+                        if (watch.isNotBlank() || download.isNotBlank()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (watch.isNotBlank()) {
+                                    Button(
+                                        onClick = {
+                                            val opened = com.shashwat.mcutracker.data.ExternalLinkHelper.openInCustomTab(
+                                                context = context,
+                                                url = watch,
+                                                toolbarColorArgb = toolbarColorInt,
+                                                isLight = palette.isLight
+                                            )
+                                            if (!opened) onOpenUrl("${movie.title} — Watch", watch)
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7), contentColor = Color.White),
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                        modifier = Modifier.weight(1f).height(44.dp)
+                                    ) {
+                                        Text(
+                                            "▶ Watch Now",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (download.isNotBlank()) {
+                                    Button(
+                                        onClick = { onOpenUrl("${movie.title} — Download", download) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981), contentColor = Color.White),
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                        modifier = Modifier.weight(1f).height(44.dp)
+                                    ) {
+                                        Text(
+                                            "⬇ Download",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (trailer.isNotBlank()) {
+                                Button(
+                                    onClick = {
+                                        if (com.shashwat.mcutracker.data.ExternalLinkHelper.isYouTubeUrl(trailer)) {
+                                            val opened = com.shashwat.mcutracker.data.ExternalLinkHelper.openYouTube(context, trailer)
+                                            if (!opened) onOpenUrl("${movie.title} — Trailer", trailer)
+                                        } else {
+                                            onOpenUrl("${movie.title} — Trailer", trailer)
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626), contentColor = Color.White),
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    modifier = Modifier.weight(1f).height(42.dp)
+                                ) {
+                                    Text(
+                                        "▶ Trailer",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Button(
+                                onClick = onToggleWatched,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (watched) Color(0xFF16A34A) else palette.accent,
+                                    contentColor = if (watched) Color.White else Color(0xFF05070D)
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                modifier = Modifier.weight(1f).height(42.dp)
+                            ) {
+                                Text(
+                                    if (watched) "✓ Watched" else "✓ Mark Watched",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onToggleFavorite,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (favorite) Color(0xFFDB2777) else palette.card2,
+                                    contentColor = if (favorite) Color.White else palette.text
+                                ),
+                                border = BorderStroke(1.dp, if (favorite) Color.Transparent else palette.border),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                modifier = Modifier.weight(1f).height(40.dp)
+                            ) {
+                                Text(
+                                    if (favorite) "❤️ Saved" else "♡ Favorite",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Button(
+                                onClick = onToggleDropped,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (dropped) Color(0xFF18345B) else Color(0xFFFF3D00),
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                modifier = Modifier.weight(1f).height(40.dp)
+                            ) {
+                                Text(
+                                    if (dropped) "↩ Restore" else "🗑️ Drop",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
+                            }
+
                             Button(
                                 onClick = {
-                                    if (com.shashwat.mcutracker.data.ExternalLinkHelper.isYouTubeUrl(trailer)) {
-                                        val opened = com.shashwat.mcutracker.data.ExternalLinkHelper.openYouTube(context, trailer)
-                                        if (!opened) onOpenUrl("${movie.title} — Trailer", trailer)
-                                    } else {
-                                        onOpenUrl("${movie.title} — Trailer", trailer)
+                                    val encodedId = java.net.URLEncoder.encode(movie.id, "UTF-8")
+                                    val deepUrl = "https://shashwat0213.github.io/MARVEL-MCU-TRACKER/?movie=$encodedId"
+                                    val text = buildString {
+                                        append("⚡ ${movie.title}")
+                                        movie.year?.let { append(" ($it)") }
+                                        if (movie.phase.isNotBlank()) append("\n${movie.phase}")
+                                        if (movie.rating > 0) append(" • ⭐ ${"%.1f".format(movie.rating)}/10")
+                                        append("\n\nOpen in MCU Tracker:\n$deepUrl")
+                                    }
+                                    runCatching {
+                                        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(android.content.Intent.EXTRA_TEXT, text)
+                                        }
+                                        context.startActivity(android.content.Intent.createChooser(send, "Share ${movie.title}"))
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626), contentColor = Color.White),
-                                shape = RoundedCornerShape(10.dp)
-                            ) { Text("▶ Trailer", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB), contentColor = Color.White),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                modifier = Modifier.weight(1f).height(40.dp)
+                            ) {
+                                Text(
+                                    "📤 Share",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
+                            }
                         }
-                        if (watch.isNotBlank()) {
-                            Button(
-                                onClick = { onOpenUrl("${movie.title} — Watch", watch) },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7), contentColor = Color.White),
-                                shape = RoundedCornerShape(10.dp)
-                            ) { Text("▶ Watch Now", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
-                        }
-                        if (download.isNotBlank()) {
-                            Button(
-                                onClick = { onOpenUrl("${movie.title} — Download", download) },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981), contentColor = Color.White),
-                                shape = RoundedCornerShape(10.dp)
-                            ) { Text("⬇ Download", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
-                        }
-                        Button(
-                            onClick = onToggleWatched,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (watched) Color(0xFF16A34A) else palette.accent,
-                                contentColor = if (watched) Color.White else Color(0xFF05070D)
-                            ),
-                            shape = RoundedCornerShape(10.dp)
-                        ) { Text(if (watched) "✓ Watched" else "✓ Mark Watched", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
-
-                        Button(
-                            onClick = onToggleFavorite,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (favorite) Color(0xFFDB2777) else palette.card2,
-                                contentColor = if (favorite) Color.White else palette.text
-                            ),
-                            border = BorderStroke(1.dp, palette.border),
-                            shape = RoundedCornerShape(10.dp)
-                        ) { Text(if (favorite) "❤️ Favorited" else "♡ Favorite", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
-
-                        Button(
-                            onClick = onToggleDropped,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (dropped) Color(0xFF18345B) else Color(0xFFFF3D00),
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(10.dp)
-                        ) { Text(if (dropped) "🗑️ Dropped" else "🗑️ Drop Movie", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
-
-                        val shareContext = androidx.compose.ui.platform.LocalContext.current
-                        Button(
-                            onClick = {
-                                val encodedId = java.net.URLEncoder.encode(movie.id, "UTF-8")
-                                val deepUrl = "https://shashwat0213.github.io/MARVEL-MCU-TRACKER/?movie=$encodedId"
-                                val text = buildString {
-                                    append("⚡ ${movie.title}")
-                                    movie.year?.let { append(" ($it)") }
-                                    if (movie.phase.isNotBlank()) append("\n${movie.phase}")
-                                    if (movie.rating > 0) append(" • ⭐ ${"%.1f".format(movie.rating)}/10")
-                                    append("\n\nOpen in MCU Tracker:\n$deepUrl")
-                                }
-                                runCatching {
-                                    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(android.content.Intent.EXTRA_TEXT, text)
-                                    }
-                                    shareContext.startActivity(android.content.Intent.createChooser(send, "Share ${movie.title}"))
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB), contentColor = Color.White),
-                            shape = RoundedCornerShape(10.dp)
-                        ) { Text("📤 Share", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
                     }
                 }
             }
