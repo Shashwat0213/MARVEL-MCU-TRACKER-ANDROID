@@ -211,19 +211,6 @@ fun MovieDetailDialog(
                     val watch = AppConfig.safeUrl(movie.watchUrl)
                     val download = AppConfig.safeUrl(movie.downloadUrl)
                     val context = androidx.compose.ui.platform.LocalContext.current
-                    val toolbarColorInt = androidx.compose.ui.graphics.Color(
-                        palette.card.red,
-                        palette.card.green,
-                        palette.card.blue,
-                        palette.card.alpha
-                    ).let { c ->
-                        android.graphics.Color.argb(
-                            (c.alpha * 255).toInt(),
-                            (c.red * 255).toInt(),
-                            (c.green * 255).toInt(),
-                            (c.blue * 255).toInt()
-                        )
-                    }
 
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -236,15 +223,7 @@ fun MovieDetailDialog(
                             ) {
                                 if (watch.isNotBlank()) {
                                     Button(
-                                        onClick = {
-                                            val opened = com.shashwat.mcutracker.data.ExternalLinkHelper.openInCustomTab(
-                                                context = context,
-                                                url = watch,
-                                                toolbarColorArgb = toolbarColorInt,
-                                                isLight = palette.isLight
-                                            )
-                                            if (!opened) onOpenUrl("${movie.title} — Watch", watch)
-                                        },
+                                        onClick = { onOpenUrl("${movie.title} — Watch", watch) },
                                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7), contentColor = Color.White),
                                         shape = RoundedCornerShape(12.dp),
                                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp),
